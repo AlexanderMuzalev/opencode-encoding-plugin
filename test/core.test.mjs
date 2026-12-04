@@ -5,6 +5,7 @@ import {
     classifyBytes, newlineStyle, newlineCounts, dominantNewline, fixNewlineBytes,
     resolveLabel, resolveEncoding, conflicts, decodeStrict, encodeText, normalizeNewlineText,
     formatReport, splitLines, safeValue,
+    bomInfo, splitBOM, bomBytes, bomMatches, looksLikeBOMlessUTF16, looksLikeBinary,
 } from "../core.js";
 
 let fails = 0;
@@ -148,6 +149,28 @@ ok("safeValue escapes control chars", safeValue("x\u0000y") === "x\\u0000y");
 ok("trailing newline adds no phantom line", splitLines("a\nb\nc\n").length === 3);
 ok("empty text has no lines", splitLines("").length === 0);
 ok("crlf is normalized", JSON.stringify(splitLines("a\r\nb\r\n")) === JSON.stringify(["a", "b"]));
+
+// 20. BOM detection and endianness
+ok("utf-8 BOM detected", bomInfo(Buffer.from([0xef, 0xbb, 0xbf, 0x41])).encoding === "utf-8");
+ok("utf-16le BOM detected", bomInfo(Buffer.from([0xff, 0xfe, 0x41, 0x00])).encoding === "utf-16le");
+ok("utf-16be BOM detected", bomInfo(Buffer.from([0xfe, 0xff, 0x00, 0x41])).encoding === "utf-16be");
+ok("no BOM", bomInfo(Buffer.from([0x41, 0x42])) === null);
+ok("splitBOM strips the BOM", splitBOM(Buffer.from([0xef, 0xbb, 0xbf, 0x41])).body.equals(Buffer.from([0x41])));
+ok("splitBOM reports the encoding", splitBOM(Buffer.from([0xff, 0xfe, 0x41, 0x00])).encoding === "utf-16le");
+ok("bomBytes utf-16be", [...bomBytes("utf-16be")].join(",") === "254,255");
+ok("bomBytes unknown", bomBytes("windows-1251") === null);
+ok("bomMatches utf-8/utf-8", bomMatches("utf-8", "utf-8") === true);
+ok("bomMatches rejects LE label on BE BOM", bomMatches("utf-16be", "utf-16le") === false);
+ok("bomMatches rejects a BOM on a code page", bomMatches("utf-8", "windows-1251") === false);
+
+// 21. BOM-less UTF-16 and binary detection
+ok("bom-less utf16le classified utf-16", classifyBytes(u16) === "utf-16");
+ok("bom-less utf16le NUL pattern", looksLikeBOMlessUTF16(u16) === true);
+ok("tricky utf16 (no NUL) is binary", looksLikeBinary(Buffer.from([0x0a, 0x01, 0x0a, 0x01])) === true);
+ok("cp1251 text is not binary", looksLikeBinary(mixed) === false);
+ok("utf-8 BOM + text is not binary", looksLikeBinary(bom) === false);
+ok("plain ascii is not binary", looksLikeBinary(Buffer.from("unit Foo;\r\nend.")) === false);
+ok("utf16 BOM still classified utf-16", classifyBytes(u16bom) === "utf-16");
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

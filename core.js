@@ -3,9 +3,72 @@
 // unknown-encoding, encoding-conflict, decode-failed, unencodable,
 // unsafe-encoding, missing-file. An error result always means "not written".
 
+// BOM detection is explicit: TextDecoder's default BOM stripping is what
+// silently destroyed BOM bytes on the old read path.
+export function bomInfo(b) {
+    if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) {
+        return { encoding: "utf-8", length: 3 };
+    }
+    if (b.length >= 2 && b[0] === 0xff && b[1] === 0xfe) {
+        return { encoding: "utf-16le", length: 2 };
+    }
+    if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) {
+        return { encoding: "utf-16be", length: 2 };
+    }
+    return null;
+}
+
+export function splitBOM(b) {
+    const info = bomInfo(b);
+    if (!info) return { encoding: null, body: b };
+    return { encoding: info.encoding, body: b.subarray(info.length) };
+}
+
+export function bomBytes(encoding) {
+    if (encoding === "utf-8") return Buffer.from([0xef, 0xbb, 0xbf]);
+    if (encoding === "utf-16le") return Buffer.from([0xff, 0xfe]);
+    if (encoding === "utf-16be") return Buffer.from([0xfe, 0xff]);
+    return null;
+}
+
+export function bomMatches(bomEncoding, label) {
+    return !!bomEncoding && bomBytes(bomEncoding) !== null && bomEncoding === label;
+}
+
+// BOM-less UTF-16 has no signature; detect it by the NUL pattern in the high
+// (LE) or low (BE) byte of each code unit. This is what the byte-level
+// newline fixer must refuse before rewriting 0x0A/0x0D bytes.
+export function looksLikeBOMlessUTF16(b) {
+    if (b.length < 4 || b.length % 2 !== 0) return false;
+    let lowNul = 0;
+    let highNul = 0;
+    const units = b.length / 2;
+    for (let i = 0; i < b.length; i += 2) {
+        if (b[i] === 0) lowNul++;
+        if (b[i + 1] === 0) highNul++;
+    }
+    const le = highNul / units > 0.3 && lowNul / units < 0.05;
+    const be = lowNul / units > 0.3 && highNul / units < 0.05;
+    return le || be;
+}
+
+// Reject anything that is not plausibly single-byte/UTF-8 text before doing
+// byte-level newline surgery: NULs and C0 control bytes are binary markers.
+export function looksLikeBinary(b) {
+    for (let i = 0; i < b.length; i++) {
+        const x = b[i];
+        if (x === 0 || x < 0x09 || x === 0x0b || x === 0x0c || (x > 0x0d && x < 0x20) || x === 0x7f) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export function classifyBytes(b) {
-    if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return "utf-8-bom";
-    if (b.length >= 2 && ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff))) return "utf-16";
+    const bom = bomInfo(b);
+    if (bom?.encoding === "utf-8") return "utf-8-bom";
+    if (bom && bom.encoding.startsWith("utf-16")) return "utf-16";
+    if (looksLikeBOMlessUTF16(b)) return "utf-16";
     try {
         const t = new TextDecoder("utf-8", { fatal: true }).decode(b);
         for (let i = 0; i < t.length; i++) {

@@ -12,12 +12,23 @@ All tools live in the `encoding` Code Mode namespace.
 | --- | --- |
 | `encoding_detect` | Report byte class, BOM, newline style, size. Never guesses the encoding. |
 | `encoding_read` | Decode a file with the explicitly named encoding; returns LF-normalized text with a line window. |
+| `encoding_edit` | Replace one exact string while preserving every other byte (BOM, CRLF, mixed newlines). |
 | `encoding_write` | Encode text with the explicitly named encoding and overwrite the file atomically. |
 | `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
-Writers assert the `edit` permission; readers and `detect` assert `read`. Paths
-outside the active Location also assert `external_directory`.
+`write`, `edit` and `fix_newlines` assert the `edit` permission; `read` and
+`detect` assert `read`. Paths outside the active Location also assert
+`external_directory`.
+
+For a focused change, prefer `encoding_edit` over `read` → `write`: it replaces
+one exact string on the **raw decoded text** with no LF normalization, so the
+BOM, CRLF and even mixed newlines survive byte-for-byte outside the replaced
+region. `oldString`/`newString` are written with LF and converted to the file's
+uniform newline style (`newline: "auto"`, the default); files with mixed
+newlines require exact matches (`newline: "exact"`). One match is required
+unless `replaceAll: true`. A `byte-fidelity` check aborts the edit if decoding
+and re-encoding the original bytes would not be byte-identical.
 
 ## Encoding labels
 

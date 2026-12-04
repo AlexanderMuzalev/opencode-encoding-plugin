@@ -24,6 +24,7 @@ import {
     looksLikeBinary,
     newlineStyle,
     normalizeNewlineText,
+    replaceText,
     resolveEncoding,
     splitBOM,
     splitLines,
@@ -259,10 +260,10 @@ export default Plugin.define({
             editor.namespace({
                 name: "encoding",
                 description:
-                    "Read and write files whose bytes must stay in an explicitly named non-UTF-8 encoding " +
+                    "Read, write and edit files whose bytes must stay in an explicitly named non-UTF-8 encoding " +
                     "(user statement or project declaration, e.g. CP1251 for .pas/.dfm/.lpi/.dpr). " +
-                    "Never substitute a guessed encoding. Writers obey the agent's edit permission; readers " +
-                    "obey the read permission.",
+                    "Never substitute a guessed encoding. Writers (write/edit/fix_newlines) obey the agent's " +
+                    "edit permission; readers and detect obey the read permission.",
             });
 
             editor.add({
@@ -428,6 +429,82 @@ export default Plugin.define({
                         bom: bomEncoding ?? "none",
                         newlines,
                         bytes: out.bytes.length,
+                        roundtrip: "ok",
+                    });
+                },
+            });
+
+            editor.add({
+                name: "edit",
+                description:
+                    "Replace one exact string in a file stored in the explicitly named encoding, preserving every " +
+                    "other byte (BOM, CRLF and mixed newlines untouched). oldString/newString are written with LF " +
+                    "and converted to the file's uniform newline style (newline=auto, default); mixed-newline files " +
+                    "require exact matches (newline=exact). Exactly one match is required unless replaceAll=true. " +
+                    "Nothing is written on no-match, multiple-matches, unencodable text, or a failed round-trip / " +
+                    "byte-fidelity check.",
+                input: {
+                    type: "object",
+                    properties: {
+                        path: { type: "string" },
+                        encoding: { type: "string" },
+                        oldString: { type: "string" },
+                        newString: { type: "string" },
+                        newline: { type: "string", enum: ["auto", "exact"] },
+                        replaceAll: { type: "boolean" },
+                        force: { type: "boolean" },
+                    },
+                    required: ["path", "encoding", "oldString", "newString"],
+                    additionalProperties: false,
+                },
+                options: { namespace: "encoding", codemode: true },
+                execute: async (input, context) => {
+                    const prep = await prepareEdit(ctx, context, input, {
+                        required: true,
+                        bomChoice: "keep",
+                    });
+                    if (prep.failure) return prep.failure;
+                    const { abs, enc, data, currentNewlines, bomEncoding } = prep;
+                    const { body } = splitBOM(data);
+                    const decoded = decodeStrict(body, enc.label);
+                    if (decoded.error) {
+                        return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
+                    }
+                    const originalText = decoded.text;
+                    let oldString = input.oldString;
+                    let newString = input.newString;
+                    if ((input.newline ?? "auto") === "auto" && ["crlf", "lf", "cr"].includes(currentNewlines)) {
+                        oldString = normalizeNewlineText(oldString, currentNewlines);
+                        newString = normalizeNewlineText(newString, currentNewlines);
+                    }
+                    const replaced = replaceText(originalText, oldString, newString, input.replaceAll === true);
+                    if (replaced.error) {
+                        return reply({
+                            error: replaced.error,
+                            path: abs,
+                            ...encodingFields(enc),
+                            ...(replaced.count ? { matches: replaced.count } : {}),
+                            hint: replaced.error === "multiple-matches"
+                                ? "pass replaceAll=true to replace every match"
+                                : "oldString must match the file's exact text and newline style",
+                        });
+                    }
+                    const out = encodeAndWrite(abs, enc, bomEncoding, replaced.text, {
+                        text: originalText,
+                        bytes: body,
+                    });
+                    if (out.failure) return out.failure;
+                    const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")
+                        ? textNewlineStyle(replaced.text)
+                        : newlineStyle(out.bytes);
+                    return reply({
+                        path: abs,
+                        ...encodingFields(enc),
+                        bom: bomEncoding ?? "none",
+                        newlines,
+                        bytes: out.bytes.length,
+                        replacements: replaced.count,
+                        byte_fidelity: "ok",
                         roundtrip: "ok",
                     });
                 },

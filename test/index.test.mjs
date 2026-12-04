@@ -74,7 +74,7 @@ const inTmp = (name) => path.join(tmp, name);
 
 // 1. registration
 const h = await setup(tmp);
-ok("all four tools registered", ["detect", "read", "write", "fix_newlines"].every((n) => h.tools[n]));
+ok("all five tools registered", ["detect", "read", "write", "edit", "fix_newlines"].every((n) => h.tools[n]));
 
 // 2. detect asserts read with a canonical absolute path
 const target = inTmp("plain.pas");
@@ -233,6 +233,72 @@ ok("utf-8 BOM survives byte-level fix", fs.readFileSync(bomFixFile).subarray(0, 
 ok("utf-8 BOM file converted to crlf", fields(fxBom).changed === "yes" && fields(fxBom).newlines_after === "crlf");
 const fxBomAgain = await h.tools.fix_newlines.execute({ path: bomFixFile, to: "crlf" }, context);
 ok("fix_newlines is idempotent", fields(fxBomAgain).changed === "no");
+
+// 11. encoding_edit: byte-faithful targeted replacement
+ok("edit tool registered", !!h.tools.edit);
+
+const cpEditFile = inTmp("edit.pas");
+const cpOriginal = Buffer.concat([
+    Buffer.from("unit Foo;\r\n// "),
+    Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]), // "Привет" in cp1251
+    Buffer.from("\r\nend.\r\n"),
+]);
+fs.writeFileSync(cpEditFile, cpOriginal);
+const ed = await h.tools.edit.execute({
+    path: cpEditFile, encoding: "windows-1251",
+    oldString: "\u041f\u0440\u0438\u0432\u0435\u0442", newString: "\u041c\u0438\u0440",
+}, context);
+ok("edit replaced Cyrillic text", fields(ed).replacements === "1" && fields(ed).byte_fidelity === "ok", JSON.stringify(fields(ed)));
+const edExpected = Buffer.concat([
+    Buffer.from("unit Foo;\r\n// "),
+    Buffer.from([0xcc, 0xe8, 0xf0]), // "Мир" in cp1251
+    Buffer.from("\r\nend.\r\n"),
+]);
+ok("edit is byte-exact outside the replacement", fs.readFileSync(cpEditFile).equals(edExpected));
+ok("edit asserts edit permission", h.assertions.some((a) => a.action === "edit" && a.resources[0] === cpEditFile));
+
+const edNo = await h.tools.edit.execute({ path: cpEditFile, encoding: "windows-1251", oldString: "NOT THERE", newString: "X" }, context);
+ok("no-match writes nothing", fields(edNo).error === "no-match" && fs.readFileSync(cpEditFile).equals(edExpected));
+const edBad = await h.tools.edit.execute({ path: cpEditFile, encoding: "windows-1251", oldString: "\u041c\u0438\u0440", newString: "\u{1F600}" }, context);
+ok("unencodable newString aborts", fields(edBad).error === "unencodable" && fs.readFileSync(cpEditFile).equals(edExpected), JSON.stringify(fields(edBad)));
+const edMissing = await h.tools.edit.execute({ path: inTmp("nope2.pas"), encoding: "windows-1251", oldString: "a", newString: "b" }, context);
+ok("edit on missing file -> missing-file", fields(edMissing).error === "missing-file");
+
+const crlfFile = inTmp("crlf.pas");
+fs.writeFileSync(crlfFile, Buffer.from("line1\r\nline2\r\n", "ascii"));
+const edAuto = await h.tools.edit.execute({ path: crlfFile, encoding: "us-ascii", oldString: "line1\nline2", newString: "A\nB" }, context);
+ok("auto newline converts LF to CRLF", fields(edAuto).replacements === "1" && fs.readFileSync(crlfFile).equals(Buffer.from("A\r\nB\r\n", "ascii")), JSON.stringify(fields(edAuto)));
+const edExact = await h.tools.edit.execute({ path: crlfFile, encoding: "us-ascii", oldString: "A\nB", newString: "C\nD", newline: "exact" }, context);
+ok("newline=exact requires exact match", fields(edExact).error === "no-match");
+
+const multiFile = inTmp("multi.pas");
+fs.writeFileSync(multiFile, Buffer.from("X and X\n", "ascii"));
+const edMulti = await h.tools.edit.execute({ path: multiFile, encoding: "us-ascii", oldString: "X", newString: "Y" }, context);
+ok("multiple-matches refused", fields(edMulti).error === "multiple-matches" && fs.readFileSync(multiFile).equals(Buffer.from("X and X\n", "ascii")));
+const edAll = await h.tools.edit.execute({ path: multiFile, encoding: "us-ascii", oldString: "X", newString: "Y", replaceAll: true }, context);
+ok("replaceAll works", fields(edAll).replacements === "2" && fs.readFileSync(multiFile).equals(Buffer.from("Y and Y\n", "ascii")));
+
+const bomEditFile = inTmp("bomedit.pas");
+fs.writeFileSync(bomEditFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("hello\n", "utf-8")]));
+const edBom = await h.tools.edit.execute({ path: bomEditFile, encoding: "utf-8", oldString: "hello", newString: "world" }, context);
+ok("edit preserves BOM", fields(edBom).bom === "utf-8" && fs.readFileSync(bomEditFile).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), JSON.stringify(fields(edBom)));
+
+const mixedEditFile = inTmp("mixededit.pas");
+fs.writeFileSync(mixedEditFile, Buffer.from("a\r\nb\nc\r\n", "ascii"));
+const edMixed = await h.tools.edit.execute({ path: mixedEditFile, encoding: "us-ascii", oldString: "b\nc", newString: "B\nC" }, context);
+ok("edit works on mixed-newline files", fields(edMixed).replacements === "1", JSON.stringify(fields(edMixed)));
+ok("mixed newlines preserved elsewhere", fs.readFileSync(mixedEditFile).equals(Buffer.from("a\r\nB\nC\r\n", "ascii")));
+
+const u16EditFile = inTmp("u16edit.txt");
+fs.writeFileSync(u16EditFile, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Hi\r\n", "utf16le")]));
+const edU16 = await h.tools.edit.execute({ path: u16EditFile, encoding: "utf-16le", oldString: "Hi", newString: "Yo" }, context);
+ok("utf-16 edit works", fields(edU16).replacements === "1", JSON.stringify(fields(edU16)));
+ok("utf-16 BOM and CRLF preserved", fs.readFileSync(u16EditFile).equals(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Yo\r\n", "utf16le")])));
+
+const conflictFile = inTmp("conflict.pas");
+fs.writeFileSync(conflictFile, Buffer.from("\u041f\u0440\u0438\u0432\u0435\u0442", "utf-8"));
+const edConflict = await h.tools.edit.execute({ path: conflictFile, encoding: "windows-1251", oldString: "x", newString: "y" }, context);
+ok("edit honors encoding-conflict", fields(edConflict).error === "encoding-conflict");
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

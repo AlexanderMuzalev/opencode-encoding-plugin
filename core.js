@@ -326,6 +326,19 @@ export function splitLines(text) {
     return parts;
 }
 
+export function replaceText(text, oldString, newString, replaceAll) {
+    // Literal replacement, never a regexp: split/join also keeps "$&", "$'" etc.
+    // in newString literal (String.replace with a string would interpolate them).
+    if (typeof oldString !== "string" || oldString.length === 0) {
+        return { error: "invalid-edit" };
+    }
+    const parts = text.split(oldString);
+    const count = parts.length - 1;
+    if (count === 0) return { error: "no-match" };
+    if (count > 1 && !replaceAll) return { error: "multiple-matches", count };
+    return { text: parts.join(newString), count };
+}
+
 export function textNewlineStyle(text) {
     // Count line breaks in decoded text, not raw bytes: in UTF-16 a CRLF is
     // 0D 00 0A 00, which byte-level newlineStyle() would call "mixed".

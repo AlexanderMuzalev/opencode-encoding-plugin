@@ -4,7 +4,7 @@
 import {
     classifyBytes, newlineStyle, newlineCounts, dominantNewline, fixNewlineBytes,
     resolveLabel, resolveEncoding, conflicts, decodeStrict, encodeText, normalizeNewlineText,
-    formatReport, splitLines, safeValue, textNewlineStyle,
+    formatReport, splitLines, safeValue, textNewlineStyle, replaceText,
     bomInfo, splitBOM, bomBytes, bomMatches, looksLikeBOMlessUTF16, looksLikeBinary,
 } from "../core.js";
 
@@ -178,6 +178,17 @@ ok("textNewlineStyle lf", textNewlineStyle("a\nb\n") === "lf");
 ok("textNewlineStyle cr", textNewlineStyle("a\rb\r") === "cr");
 ok("textNewlineStyle mixed", textNewlineStyle("a\r\nb\nc") === "mixed");
 ok("textNewlineStyle none", textNewlineStyle("abc") === "none");
+
+// 23. literal text replacement
+ok("replaceText single", replaceText("aXb", "X", "Y", false).text === "aYb");
+ok("replaceText reports count", replaceText("aXb", "X", "Y", false).count === 1);
+ok("replaceText no-match", replaceText("abc", "X", "Y", false).error === "no-match");
+ok("replaceText multiple-matches", replaceText("aXbXc", "X", "Y", false).error === "multiple-matches");
+const allRepl = replaceText("aXbXc", "X", "Y", true);
+ok("replaceText replaceAll", allRepl.text === "aYbYc" && allRepl.count === 2);
+ok("replaceText empty oldString", replaceText("abc", "", "Y", false).error === "invalid-edit");
+ok("replaceText keeps $ literal", replaceText("aXb", "X", "$&", false).text === "a$&b");
+ok("replaceText does not use regexp", replaceText("a.b", ".", "Y", false).text === "aYb");
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

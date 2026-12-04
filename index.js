@@ -133,6 +133,113 @@ function encodingError(enc, raw) {
     });
 }
 
+// Shared by write and edit: permission, path/label resolution, conflict and BOM
+// guards. `required` makes a missing file an error (edit), `bomChoice` lets
+// write override the BOM while edit always keeps it.
+async function prepareEdit(ctx, context, input, { required, bomChoice }) {
+    const abs = resolveTarget(ctx, input.path);
+    if (abs === null) return { failure: reply({ error: "invalid-path" }) };
+    const enc = resolveEncoding(input.encoding);
+    if (enc.error) return { failure: encodingError(enc, input.encoding) };
+    await assertAccess(ctx, context, "edit", abs);
+    const existing = readBytes(abs, required);
+    if (existing.failure) return { failure: existing.failure };
+    const data = existing.data;
+    const exists = data !== null;
+    const kind = exists ? classifyBytes(data) : "missing";
+    let currentNewlines = exists ? newlineStyle(data) : "none";
+    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
+        const dec = decodeStrict(splitBOM(data).body, enc.label);
+        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
+    }
+    const existingBom = exists ? bomInfo(data) : null;
+    const chosen = bomChoice ?? "keep";
+    const bomEncoding = chosen === "keep"
+        ? (existingBom?.encoding ?? null)
+        : (chosen === "none" ? null : chosen);
+    if (bomEncoding && !bomMatches(bomEncoding, enc.label)) {
+        return {
+            failure: reply({
+                error: "bom-conflict",
+                path: abs,
+                bom: bomEncoding,
+                ...encodingFields(enc),
+                hint: "a BOM must match the named encoding; choose a matching encoding or drop the BOM",
+            }),
+        };
+    }
+    if (conflicts(kind, enc.label) && input.force !== true) {
+        return {
+            failure: reply({
+                error: "encoding-conflict",
+                ...encodingFields(enc),
+                detected: kind,
+                hint: "pass force=true only when this file must be stored in the stated encoding",
+            }),
+        };
+    }
+    return { abs, enc, data, kind, currentNewlines, bomEncoding };
+}
+
+// Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
+// byte-fidelity check used by edit: re-encoding the untouched original text
+// must reproduce its bytes exactly, otherwise the edit could corrupt other parts.
+function encodeAndWrite(abs, enc, bomEncoding, text, originalBody) {
+    const encoded = encodeText(text, enc.label);
+    if (encoded.error === "not-supported") {
+        return {
+            failure: reply({
+                error: "not-supported",
+                ...encodingFields(enc),
+                hint: "writing supports UTF-8, UTF-16 and single-byte code pages",
+            }),
+        };
+    }
+    if (encoded.error) {
+        return {
+            failure: reply({
+                error: encoded.error,
+                ...encodingFields(enc),
+                position: encoded.position,
+                character: encoded.character,
+            }),
+        };
+    }
+    const back = decodeStrict(encoded.bytes, enc.label);
+    if (back.error || back.text !== text) {
+        return {
+            failure: reply({
+                error: "roundtrip-mismatch",
+                path: abs,
+                ...encodingFields(enc),
+                hint: "encoded bytes do not decode back to the requested text; nothing was written",
+            }),
+        };
+    }
+    if (originalBody) {
+        const rebuilt = encodeText(originalBody.text, enc.label);
+        if (rebuilt.error || !rebuilt.bytes.equals(originalBody.bytes)) {
+            return {
+                failure: reply({
+                    error: "byte-fidelity",
+                    path: abs,
+                    ...encodingFields(enc),
+                    hint: "decoding and re-encoding the original bytes is not byte-identical; nothing was written",
+                }),
+            };
+        }
+    }
+    const bytes = bomEncoding
+        ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
+        : encoded.bytes;
+    try {
+        atomicWrite(abs, bytes);
+    } catch (e) {
+        return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
+    }
+    return { bytes };
+}
+
 const pathSchema = { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false };
 
 export default Plugin.define({
@@ -281,43 +388,12 @@ export default Plugin.define({
                 },
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const abs = resolveTarget(ctx, input.path);
-                    if (abs === null) return reply({ error: "invalid-path" });
-                    const enc = resolveEncoding(input.encoding);
-                    if (enc.error) return encodingError(enc, input.encoding);
-                    await assertAccess(ctx, context, "edit", abs);
-                    const existing = readBytes(abs, false);
-                    if (existing.failure) return existing.failure;
-                    const data = existing.data;
-                    const exists = data !== null;
-                    const kind = exists ? classifyBytes(data) : "missing";
-                    let currentNewlines = exists ? newlineStyle(data) : "none";
-                    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
-                        const dec = decodeStrict(splitBOM(data).body, enc.label);
-                        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
-                    }
-                    const existingBom = exists ? bomInfo(data) : null;
-                    const bomChoice = input.bom ?? "keep";
-                    const bomEncoding = bomChoice === "keep"
-                        ? (existingBom?.encoding ?? null)
-                        : (bomChoice === "none" ? null : bomChoice);
-                    if (bomEncoding && !bomMatches(bomEncoding, enc.label)) {
-                        return reply({
-                            error: "bom-conflict",
-                            path: abs,
-                            bom: bomEncoding,
-                            ...encodingFields(enc),
-                            hint: "a BOM must match the named encoding; pass bom=none to drop it",
-                        });
-                    }
-                    if (conflicts(kind, enc.label) && input.force !== true) {
-                        return reply({
-                            error: "encoding-conflict",
-                            ...encodingFields(enc),
-                            detected: kind,
-                            hint: "pass force=true only when this file must be stored in the stated encoding",
-                        });
-                    }
+                    const prep = await prepareEdit(ctx, context, input, {
+                        required: false,
+                        bomChoice: input.bom ?? "keep",
+                    });
+                    if (prep.failure) return prep.failure;
+                    const { abs, enc, currentNewlines, bomEncoding } = prep;
                     let style = input.newline ?? "keep";
                     if (style === "keep") {
                         if (currentNewlines === "none") style = "lf";
@@ -331,48 +407,17 @@ export default Plugin.define({
                         } else style = currentNewlines;
                     }
                     const text = normalizeNewlineText(input.text, style);
-                    const encoded = encodeText(text, enc.label);
-                    if (encoded.error === "not-supported") {
-                        return reply({
-                            error: "not-supported",
-                            ...encodingFields(enc),
-                            hint: "writing supports UTF-8, UTF-16 and single-byte code pages",
-                        });
-                    }
-                    if (encoded.error) {
-                        return reply({
-                            error: encoded.error,
-                            ...encodingFields(enc),
-                            position: encoded.position,
-                            character: encoded.character,
-                        });
-                    }
-                    const back = decodeStrict(encoded.bytes, enc.label);
-                    if (back.error || back.text !== text) {
-                        return reply({
-                            error: "roundtrip-mismatch",
-                            path: abs,
-                            ...encodingFields(enc),
-                            hint: "encoded bytes do not decode back to the requested text; nothing was written",
-                        });
-                    }
-                    const bytes = bomEncoding
-                        ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
-                        : encoded.bytes;
-                    try {
-                        atomicWrite(abs, bytes);
-                    } catch (e) {
-                        return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
-                    }
+                    const out = encodeAndWrite(abs, enc, bomEncoding, text, null);
+                    if (out.failure) return out.failure;
                     const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")
                         ? textNewlineStyle(text)
-                        : newlineStyle(bytes);
+                        : newlineStyle(out.bytes);
                     return reply({
                         path: abs,
                         ...encodingFields(enc),
                         bom: bomEncoding ?? "none",
                         newlines,
-                        bytes: bytes.length,
+                        bytes: out.bytes.length,
                         roundtrip: "ok",
                     });
                 },

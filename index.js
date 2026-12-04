@@ -12,6 +12,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {
     asciiSafeName,
+    bomInfo,
+    bomBytes,
+    bomMatches,
     classifyBytes,
     conflicts,
     decodeStrict,
@@ -22,6 +25,7 @@ import {
     newlineStyle,
     normalizeNewlineText,
     resolveEncoding,
+    splitBOM,
 } from "./core.js";
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -139,6 +143,7 @@ export default Plugin.define({
                     return reply({
                         path: abs,
                         encoding: classifyBytes(data),
+                        bom: bomInfo(data)?.encoding ?? "none",
                         newlines: newlineStyle(data),
                         bytes: data.length,
                     });
@@ -174,6 +179,16 @@ export default Plugin.define({
                     if (file.failure) return file.failure;
                     const data = file.data;
                     const kind = classifyBytes(data);
+                    const { encoding: bomEncoding, body } = splitBOM(data);
+                    if (bomEncoding && !bomMatches(bomEncoding, enc.label) && input.force !== true) {
+                        return reply({
+                            error: "bom-conflict",
+                            path: abs,
+                            bom: bomEncoding,
+                            ...encodingFields(enc),
+                            hint: `file has a ${bomEncoding} BOM; use encoding=${bomEncoding} or pass force=true`,
+                        });
+                    }
                     if (conflicts(kind, enc.label) && input.force !== true) {
                         return reply({
                             error: "encoding-conflict",
@@ -182,7 +197,7 @@ export default Plugin.define({
                             hint: "pass force=true to decode these bytes as the stated encoding",
                         });
                     }
-                    const decoded = decodeStrict(data, enc.label);
+                    const decoded = decodeStrict(body, enc.label);
                     if (decoded.error) return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
                     const lines = decoded.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
                     const start = Math.max(1, Math.floor(input.offset ?? 1));
@@ -192,6 +207,8 @@ export default Plugin.define({
                         path: abs,
                         ...encodingFields(enc),
                         detected: kind,
+                        bom: bomEncoding ?? "none",
+                        force: input.force === true ? "yes" : "no",
                         newlines: newlineStyle(data),
                         bytes: data.length,
                         lines: lines.length,
@@ -206,9 +223,10 @@ export default Plugin.define({
                 name: "write",
                 description:
                     "Encode text with the explicitly named encoding and overwrite the file. newline: keep " +
-                    "(current style, dominant style when mixed, LF for new files), crlf, lf or cr. Refuses " +
-                    "UTF-8/UTF-16-stored bytes unless force=true; on unencodable characters nothing is written. " +
-                    "Verifies the round-trip after writing.",
+                    "(current style, dominant style when mixed, LF for new files), crlf, lf or cr. " +
+                    "bom: keep (default, preserves the existing BOM), none, utf-8, utf-16le or utf-16be; " +
+                    "a BOM must match the named encoding. Refuses UTF-8/UTF-16-stored bytes unless force=true; " +
+                    "on unencodable characters nothing is written. Verifies the round-trip after writing.",
                 input: {
                     type: "object",
                     properties: {
@@ -216,6 +234,7 @@ export default Plugin.define({
                         encoding: { type: "string" },
                         text: { type: "string" },
                         newline: { type: "string", enum: ["keep", "crlf", "lf", "cr"] },
+                        bom: { type: "string", enum: ["keep", "none", "utf-8", "utf-16le", "utf-16be"] },
                         force: { type: "boolean" },
                     },
                     required: ["path", "encoding", "text"],
@@ -234,6 +253,20 @@ export default Plugin.define({
                     const exists = data !== null;
                     const kind = exists ? classifyBytes(data) : "missing";
                     const currentNewlines = exists ? newlineStyle(data) : "none";
+                    const existingBom = exists ? bomInfo(data) : null;
+                    const bomChoice = input.bom ?? "keep";
+                    const bomEncoding = bomChoice === "keep"
+                        ? (existingBom?.encoding ?? null)
+                        : (bomChoice === "none" ? null : bomChoice);
+                    if (bomEncoding && !bomMatches(bomEncoding, enc.label)) {
+                        return reply({
+                            error: "bom-conflict",
+                            path: abs,
+                            bom: bomEncoding,
+                            ...encodingFields(enc),
+                            hint: "a BOM must match the named encoding; pass bom=none to drop it",
+                        });
+                    }
                     if (conflicts(kind, enc.label) && input.force !== true) {
                         return reply({
                             error: "encoding-conflict",
@@ -272,17 +305,21 @@ export default Plugin.define({
                     } catch {
                         roundtrip = "mismatch";
                     }
+                    const bytes = bomEncoding
+                        ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
+                        : encoded.bytes;
                     try {
                         fs.mkdirSync(path.dirname(abs), { recursive: true });
-                        fs.writeFileSync(abs, encoded.bytes);
+                        fs.writeFileSync(abs, bytes);
                     } catch (e) {
                         return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
                     }
                     return reply({
                         path: abs,
                         ...encodingFields(enc),
-                        newlines: newlineStyle(encoded.bytes),
-                        bytes: encoded.bytes.length,
+                        bom: bomEncoding ?? "none",
+                        newlines: newlineStyle(bytes),
+                        bytes: bytes.length,
                         roundtrip,
                     });
                 },

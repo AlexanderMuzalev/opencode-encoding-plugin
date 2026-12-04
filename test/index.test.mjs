@@ -25,6 +25,12 @@ const ok = (name, cond, extra = "") => {
     if (!cond) fails++;
 };
 
+const TEXT_MARKER = "\n--- text (LF-normalized) ---\n";
+function textOf(result) {
+    const i = result.content.indexOf(TEXT_MARKER);
+    return i < 0 ? null : result.content.slice(i + TEXT_MARKER.length);
+}
+
 function fields(result) {
     return Object.fromEntries(
         result.content.split("\n")
@@ -116,6 +122,38 @@ const weird = inTmp("weird\nerror=injected.pas");
 const weirdResult = await h.tools.detect.execute({ path: weird }, context);
 ok("path newline cannot inject a fake header", fields(weirdResult).error === "missing-file" && !fields(weirdResult).injected, JSON.stringify(fields(weirdResult)));
 ok("path newline is escaped in output", weirdResult.content.includes("\\u000a"));
+
+// 8. BOM detection, endianness validation and preservation
+const bomFile = inTmp("bom.pas");
+const bomUtf8 = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("unit Bom;\r\n", "utf-8")]);
+fs.writeFileSync(bomFile, bomUtf8);
+const detBom = await h.tools.detect.execute({ path: bomFile }, context);
+ok("detect reports the BOM", fields(detBom).bom === "utf-8" && fields(detBom).encoding === "utf-8-bom");
+
+const rdBom = await h.tools.read.execute({ path: bomFile, encoding: "utf-8" }, context);
+ok("read reports bom=utf-8", fields(rdBom).bom === "utf-8");
+ok("read strips the BOM from text", !textOf(rdBom).startsWith("\ufeff"), JSON.stringify(textOf(rdBom)));
+
+const wrBom = await h.tools.write.execute({ path: bomFile, encoding: "utf-8", text: textOf(rdBom), newline: "crlf" }, context);
+ok("write preserves the BOM by default", fields(wrBom).bom === "utf-8", JSON.stringify(fields(wrBom)));
+ok("BOM bytes are still on disk", fs.readFileSync(bomFile).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])));
+
+const wrNoBom = await h.tools.write.execute({ path: bomFile, encoding: "utf-8", text: "unit Bom;\n", bom: "none" }, context);
+ok("bom=none drops the BOM", fields(wrNoBom).bom === "none" && !fs.readFileSync(bomFile).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])));
+
+const beFile = inTmp("be.txt");
+fs.writeFileSync(beFile, Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from([0x00, 0x48, 0x00, 0x69])]));
+const rdBad = await h.tools.read.execute({ path: beFile, encoding: "utf-16le" }, context);
+ok("BE BOM + LE label -> bom-conflict", fields(rdBad).error === "bom-conflict", JSON.stringify(fields(rdBad)));
+const rdGood = await h.tools.read.execute({ path: beFile, encoding: "utf-16be" }, context);
+ok("BE BOM + BE label reads correctly", textOf(rdGood) === "Hi", JSON.stringify(fields(rdGood)));
+const ambiguous = await h.tools.read.execute({ path: beFile, encoding: "utf-16" }, context);
+ok("ambiguous utf-16 label is refused", fields(ambiguous).error === "ambiguous-encoding");
+
+const wrBe = await h.tools.write.execute({ path: beFile, encoding: "utf-16be", text: "Hi", bom: "keep" }, context);
+ok("write keeps the BE BOM", fields(wrBe).bom === "utf-16be" && fs.readFileSync(beFile).subarray(0, 2).equals(Buffer.from([0xfe, 0xff])));
+const wrLe = await h.tools.write.execute({ path: beFile, encoding: "utf-16le", text: "Hi", bom: "keep" }, context);
+ok("BOM mismatch on write -> bom-conflict", fields(wrLe).error === "bom-conflict", JSON.stringify(fields(wrLe)));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -1,0 +1,171 @@
+// encoding core: pure byte/text helpers for the encoding_* tools.
+// Same semantics and error names as the retired source-encoding script:
+// unknown-encoding, encoding-conflict, decode-failed, unencodable,
+// unsafe-encoding, missing-file. An error result always means "not written".
+
+export function classifyBytes(b) {
+    if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return "utf-8-bom";
+    if (b.length >= 2 && ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff))) return "utf-16";
+    try {
+        const t = new TextDecoder("utf-8", { fatal: true }).decode(b);
+        for (let i = 0; i < t.length; i++) {
+            if (t.charCodeAt(i) > 0x7f) return "utf-8";
+        }
+        return "ascii";
+    } catch {
+        return "non-utf8";
+    }
+}
+
+export function newlineCounts(b) {
+    let crlf = 0;
+    for (let i = 0; i < b.length - 1; i++) {
+        if (b[i] === 0x0d && b[i + 1] === 0x0a) crlf++;
+    }
+    let lf = 0, cr = 0;
+    for (let i = 0; i < b.length; i++) {
+        if (b[i] === 0x0a) lf++;
+        else if (b[i] === 0x0d) cr++;
+    }
+    return { crlf, lf: lf - crlf, cr: cr - crlf };
+}
+
+export function newlineStyle(b) {
+    const counts = newlineCounts(b);
+    const present = ["crlf", "lf", "cr"].filter((s) => counts[s] > 0);
+    if (present.length === 0) return "none";
+    if (present.length > 1) return "mixed";
+    return present[0];
+}
+
+export function dominantNewline(b) {
+    const counts = newlineCounts(b);
+    const rank = { crlf: 0, lf: 1, cr: 2 };
+    return ["crlf", "lf", "cr"].sort((x, y) => counts[y] - counts[x] || rank[x] - rank[y])[0];
+}
+
+export function normalizeNewlineText(text, style) {
+    const t = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (style === "crlf") return t.replace(/\n/g, "\r\n");
+    if (style === "cr") return t.replace(/\n/g, "\r");
+    return t;
+}
+
+export function fixNewlineBytes(b, to) {
+    const chunks = [];
+    for (let i = 0; i < b.length; i++) {
+        if (b[i] === 0x0d) {
+            if (b[i + 1] === 0x0a) i++; // consume CRLF as one break
+            chunks.push(to === "crlf" ? "\r\n" : to === "cr" ? "\r" : "\n");
+        } else if (b[i] === 0x0a) {
+            chunks.push(to === "crlf" ? "\r\n" : to === "cr" ? "\r" : "\n");
+        } else {
+            chunks.push(String.fromCharCode(b[i]));
+        }
+    }
+    return Buffer.from(chunks.join(""), "latin1");
+}
+
+export function resolveLabel(name) {
+    // Canonical WHATWG label via TextDecoder; null = unknown-encoding.
+    if (typeof name !== "string" || name.trim() === "") return null;
+    try {
+        return new TextDecoder(name).encoding;
+    } catch {
+        return null;
+    }
+}
+
+export function conflicts(kind, label) {
+    if ((kind === "utf-8" || kind === "utf-8-bom") && label !== "utf-8") return true;
+    if (kind === "utf-16" && label !== "utf-16le" && label !== "utf-16be") return true;
+    return false;
+}
+
+export function decodeStrict(b, label) {
+    // fatal is supported by every WHATWG decoder: an invalid byte (an undefined
+    // byte in a single-byte code page, or a lone UTF-16 surrogate) throws
+    // instead of silently emitting U+FFFD. A real U+FFFD character in a valid
+    // UTF-8 stream (EF BF BD) is therefore accepted. ignoreBOM keeps BOM
+    // handling explicit in splitBOM() instead of silently stripping it here.
+    try {
+        const text = new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(b);
+        return { text };
+    } catch {
+        return { error: "decode-failed" };
+    }
+}
+
+// The definitive WHATWG single-byte encodings. Anything else (Shift_JIS, GBK,
+// EUC-JP, Big5, ...) is multi-byte or stateful and must be refused for writing
+// rather than half-encoded. Undefined bytes within these pages are skipped, not
+// a reason to reject the whole code page.
+export const SINGLE_BYTE_LABELS = new Set([
+    "ibm866", "iso-8859-2", "iso-8859-3", "iso-8859-4", "iso-8859-5",
+    "iso-8859-6", "iso-8859-7", "iso-8859-8", "iso-8859-8-i", "iso-8859-10",
+    "iso-8859-13", "iso-8859-14", "iso-8859-15", "iso-8859-16",
+    "koi8-r", "koi8-u", "macintosh", "windows-874",
+    "windows-1250", "windows-1251", "windows-1252", "windows-1253",
+    "windows-1254", "windows-1255", "windows-1256", "windows-1257", "windows-1258",
+    "x-mac-cyrillic", "x-user-defined",
+]);
+
+const singleByteCache = new Map();
+
+function singleByteEncoderMap(label) {
+    // Derive an encoder from the decoder. Only single-byte code pages qualify;
+    // bytes without a defined glyph (which decode to U+FFFD) are simply absent
+    // from the map, so encodeText reports "unencodable" for those characters.
+    if (singleByteCache.has(label)) return singleByteCache.get(label);
+    if (!SINGLE_BYTE_LABELS.has(label)) {
+        singleByteCache.set(label, null);
+        return null;
+    }
+    const dec = new TextDecoder(label);
+    const map = new Map();
+    for (let b = 0x80; b <= 0xff; b++) {
+        const ch = dec.decode(new Uint8Array([b]));
+        if (ch.length !== 1 || ch === "\ufffd") continue; // undefined byte
+        if (!map.has(ch)) map.set(ch, b); // first byte wins if two map to one glyph
+    }
+    singleByteCache.set(label, map);
+    return map;
+}
+
+export function encodeText(text, label) {
+    if (label === "utf-8") return { bytes: Buffer.from(text, "utf-8") };
+    if (label === "utf-16le" || label === "utf-16be") {
+        const le = Buffer.from(text, "utf16le");
+        if (label === "utf-16le") return { bytes: le };
+        const be = Buffer.from(le);
+        for (let i = 0; i + 1 < be.length; i += 2) {
+            const t = be[i];
+            be[i] = be[i + 1];
+            be[i + 1] = t;
+        }
+        return { bytes: be };
+    }
+    const map = singleByteEncoderMap(label);
+    if (map === null) return { error: "not-supported", encoding: label };
+    const out = Buffer.alloc(text.length);
+    let n = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code < 0x80) {
+            out[n++] = code;
+            continue;
+        }
+        const b = map.get(text[i]);
+        if (b === undefined) {
+            const cp = text.codePointAt(i);
+            return { error: "unencodable", encoding: label, position: String(i), character: "U+" + cp.toString(16).toUpperCase() };
+        }
+        out[n++] = b;
+    }
+    return { bytes: out.subarray(0, n) };
+}
+
+export function asciiSafeName(name) {
+    // Report-safe rendering of a possibly non-ASCII codec name.
+    return /^[\x20-\x7e]*$/.test(name) ? name : JSON.stringify(name);
+}

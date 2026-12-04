@@ -69,7 +69,7 @@ async function assertAccess(ctx, context, action, abs) {
             save: [],
         });
     }
-    await ctx.permission.assert({ ...base, action, resources: [abs], save: [] });
+    await ctx.permission.assert({ ...base, action, resources: [abs], save: [abs] });
 }
 
 function statOrNull(abs) {
@@ -243,7 +243,15 @@ export default Plugin.define({
                         window: window.length ? `${start}-${start + window.length - 1}` : "empty",
                         truncated,
                     });
-                    return { content: `${header}\n--- text (LF-normalized) ---\n${window.join("\n")}` };
+                    // splitLines() reports logical lines, so a final newline has
+                    // no phantom element. Restore it in the returned text when
+                    // the window reaches the end, otherwise read -> write loses
+                    // the file's trailing newline.
+                    let windowText = window.join("\n");
+                    if (window.length && start - 1 + window.length === lines.length && /[\r\n]$/.test(decoded.text)) {
+                        windowText += "\n";
+                    }
+                    return { content: `${header}\n--- text (LF-normalized) ---\n${windowText}` };
                 },
             });
 

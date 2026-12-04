@@ -96,6 +96,7 @@ ok("read returns text", rd.content.includes("unit Foo;"));
 
 const wr = await h.tools.write.execute({ path: inTmp("out.pas"), encoding: "windows-1251", text: "unit Bar;\nend.\n" }, context);
 ok("write asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === inTmp("out.pas")));
+ok("edit approval can be saved", h.assertions.some((a) => a.action === "edit" && a.save[0] === inTmp("out.pas")));
 ok("write succeeded", fields(wr).roundtrip === "ok", JSON.stringify(fields(wr)));
 
 const fx = await h.tools.fix_newlines.execute({ path: target, to: "lf" }, context);
@@ -174,6 +175,7 @@ fs.writeFileSync(linesFile, Buffer.from("a\nb\nc\n", "ascii"));
 const rdLines = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii" }, context);
 ok("no phantom trailing line", fields(rdLines).lines === "3", JSON.stringify(fields(rdLines)));
 ok("read reports lf newlines", fields(rdLines).newlines === "lf");
+ok("read preserves the trailing newline in text", textOf(rdLines) === "a\nb\nc\n", JSON.stringify(textOf(rdLines)));
 const past = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii", offset: 99 }, context);
 ok("offset past end reports truncation", fields(past).truncated === "yes", JSON.stringify(fields(past)));
 const capped = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii", limit: 999999 }, context);

@@ -106,7 +106,8 @@ function atomicWrite(abs, bytes) {
     })() : abs;
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
-    const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+    const nonce = Math.random().toString(36).slice(2);
+    const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.${nonce}.tmp`);
     try {
         fs.writeFileSync(tmp, bytes, { flag: "wx" });
         fs.renameSync(tmp, target);
@@ -150,8 +151,9 @@ export default Plugin.define({
             editor.add({
                 name: "detect",
                 description:
-                    "Report a file's byte class (utf-8, utf-8-bom, utf-16, ascii, non-utf8), newline style " +
-                    "(crlf, lf, cr, mixed, none) and size. Never guesses the encoding.",
+                    "Report a file's byte class (utf-8, utf-8-bom, utf-16, ascii, non-utf8), BOM " +
+                    "(none, utf-8, utf-16le, utf-16be), newline style (crlf, lf, cr, mixed, none) and size. " +
+                    "Never guesses the encoding.",
                 input: pathSchema,
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
@@ -181,7 +183,8 @@ export default Plugin.define({
                 name: "read",
                 description:
                     "Decode a file with the explicitly named encoding and return its text (normalized to LF, " +
-                    "with a line window). Refuses bytes that already look UTF-8/UTF-16 unless force=true. " +
+                    "with a line window). Reports the BOM; a BOM or UTF-16 bytes that disagree with the named " +
+                    "encoding are refused unless force=true. Name utf-16le/utf-16be explicitly, not utf-16. " +
                     "Use for reading real Cyrillic comments/strings in CP1251 sources instead of the read tool's mojibake.",
                 input: {
                     type: "object",

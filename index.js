@@ -21,6 +21,7 @@ import {
     encodeText,
     fixNewlineBytes,
     formatReport,
+    looksLikeBinary,
     newlineStyle,
     normalizeNewlineText,
     resolveEncoding,
@@ -370,7 +371,8 @@ export default Plugin.define({
                 name: "fix_newlines",
                 description:
                     "Convert a file's line endings in place at byte level (encoding bytes untouched, no encoding " +
-                    "argument). Refuses UTF-16 or NUL-containing files. Only on an explicit user request; idempotent.",
+                    "argument). Refuses UTF-16, NUL-containing and binary-looking files. Only on an explicit " +
+                    "user request; idempotent.",
                 input: {
                     type: "object",
                     properties: { path: { type: "string" }, to: { type: "string", enum: ["crlf", "lf", "cr"] } },
@@ -385,7 +387,10 @@ export default Plugin.define({
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
-                    if (classifyBytes(data) === "utf-16" || data.includes(0)) {
+                    const bom = bomInfo(data);
+                    if ((bom && bom.encoding.startsWith("utf-16")) ||
+                        classifyBytes(data) === "utf-16" ||
+                        looksLikeBinary(data)) {
                         return reply({
                             error: "unsafe-encoding",
                             path: abs,

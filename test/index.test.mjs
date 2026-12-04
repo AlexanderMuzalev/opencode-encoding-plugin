@@ -189,5 +189,39 @@ ok("utf-16 write produced CRLF code units", fs.readFileSync(u16File).includes(Bu
 const detU16 = await h.tools.detect.execute({ path: u16File }, context);
 ok("detect reports crlf for utf-16", fields(detU16).newlines === "crlf", JSON.stringify(fields(detU16)));
 
+// 10. fix_newlines refuses UTF-16 and binary data, keeps BOMs and text
+const u16NoBom = inTmp("u16-nobom.bin");
+const u16Raw = Buffer.from("\u010a\u010a", "utf16le"); // 0A 01 0A 01, no NUL byte
+fs.writeFileSync(u16NoBom, u16Raw);
+const fxU16 = await h.tools.fix_newlines.execute({ path: u16NoBom, to: "crlf" }, context);
+ok("bom-less utf16 without NUL refused", fields(fxU16).error === "unsafe-encoding", JSON.stringify(fields(fxU16)));
+ok("refused utf16 file is unchanged", fs.readFileSync(u16NoBom).equals(u16Raw));
+
+const u16BomFile = inTmp("u16-bom.bin");
+const u16BomBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Hi\r\n", "utf16le")]);
+fs.writeFileSync(u16BomFile, u16BomBytes);
+const fxU16Bom = await h.tools.fix_newlines.execute({ path: u16BomFile, to: "lf" }, context);
+ok("utf16 BOM refused", fields(fxU16Bom).error === "unsafe-encoding");
+ok("utf16 BOM file unchanged", fs.readFileSync(u16BomFile).equals(u16BomBytes));
+
+const nulFile = inTmp("nul.bin");
+fs.writeFileSync(nulFile, Buffer.from([0x41, 0x00, 0x42, 0x0a]));
+const fxNul = await h.tools.fix_newlines.execute({ path: nulFile, to: "crlf" }, context);
+ok("NUL-containing file refused", fields(fxNul).error === "unsafe-encoding");
+
+const utf8TextFile = inTmp("utf8text.pas");
+fs.writeFileSync(utf8TextFile, Buffer.from("unit A;\r\n// \u041f\u0440\u0438\u0432\u0435\u0442\nend.", "utf-8"));
+const fxUtf8 = await h.tools.fix_newlines.execute({ path: utf8TextFile, to: "crlf" }, context);
+ok("non-ascii UTF-8 text still fixable", fields(fxUtf8).changed === "yes", JSON.stringify(fields(fxUtf8)));
+ok("UTF-8 bytes survive the fix", fs.readFileSync(utf8TextFile).includes(Buffer.from("\u041f\u0440\u0438\u0432\u0435\u0442", "utf-8")));
+
+const bomFixFile = inTmp("bomfix.txt");
+fs.writeFileSync(bomFixFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("\u043f\u0440\u0438\u0432\u0435\u0442\n\u043c\u0438\u0440\n", "utf-8")]));
+const fxBom = await h.tools.fix_newlines.execute({ path: bomFixFile, to: "crlf" }, context);
+ok("utf-8 BOM survives byte-level fix", fs.readFileSync(bomFixFile).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])));
+ok("utf-8 BOM file converted to crlf", fields(fxBom).changed === "yes" && fields(fxBom).newlines_after === "crlf");
+const fxBomAgain = await h.tools.fix_newlines.execute({ path: bomFixFile, to: "crlf" }, context);
+ok("fix_newlines is idempotent", fields(fxBomAgain).changed === "no");
+
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

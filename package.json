@@ -12,7 +12,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node test/core.test.mjs"
+    "test": "node test/core.test.mjs && node test/index.test.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "latest"

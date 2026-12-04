@@ -1,0 +1,336 @@
+// encoding plugin: registers encoding_detect / encoding_read / encoding_write /
+// encoding_fix_newlines in the OpenCode server. Safe handling of source files
+// whose bytes must stay in an explicitly named non-UTF-8 encoding (CP1251 etc.):
+// the built-in read/write/edit tools always re-encode through UTF-8.
+//
+// Every tool asserts the matching permission against a canonical absolute path:
+// readers assert "read", writers assert "edit", and paths outside the active
+// Location also assert "external_directory".
+
+import { Plugin } from "@opencode/plugin";
+import fs from "node:fs";
+import path from "node:path";
+import {
+    asciiSafeName,
+    classifyBytes,
+    conflicts,
+    decodeStrict,
+    dominantNewline,
+    encodeText,
+    fixNewlineBytes,
+    formatReport,
+    newlineStyle,
+    normalizeNewlineText,
+    resolveEncoding,
+} from "./core.js";
+
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_LINES = 2000;
+
+function report(fields) {
+    return formatReport(fields);
+}
+
+function reply(fields) {
+    return { content: report(fields) };
+}
+
+function locationDir(ctx) {
+    return ctx.location?.directory ?? process.cwd();
+}
+
+function resolveTarget(ctx, p) {
+    // Built-in tools resolve relative paths against the active Location. Do the
+    // same, then normalize so permission rules match a canonical absolute path.
+    if (typeof p !== "string" || p.trim() === "") return null;
+    const raw = p.trim();
+    return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(locationDir(ctx), raw);
+}
+
+function isOutside(dir, abs) {
+    const rel = path.relative(dir, abs);
+    return rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
+}
+
+async function assertAccess(ctx, context, action, abs) {
+    const source = { type: "tool", messageID: context.messageID, id: context.id };
+    const base = { sessionID: context.sessionID, agent: context.agent, source };
+    if (isOutside(locationDir(ctx), abs)) {
+        await ctx.permission.assert({
+            ...base,
+            action: "external_directory",
+            resources: [abs],
+            save: [],
+        });
+    }
+    await ctx.permission.assert({ ...base, action, resources: [abs], save: [] });
+}
+
+function statOrNull(abs) {
+    try {
+        return fs.statSync(abs);
+    } catch {
+        return null;
+    }
+}
+
+function readBytes(abs, required) {
+    const st = statOrNull(abs);
+    if (!st || st.isDirectory()) {
+        return required
+            ? { failure: reply({ error: "missing-file", path: abs }) }
+            : { data: null };
+    }
+    if (st.size > MAX_FILE_BYTES) {
+        return { failure: reply({ error: "file-too-large", path: abs, limit: MAX_FILE_BYTES }) };
+    }
+    try {
+        return { data: fs.readFileSync(abs) };
+    } catch (e) {
+        return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
+    }
+}
+
+function encodingFields(enc) {
+    return {
+        encoding: enc.label,
+        ...(enc.requested !== enc.label ? { requested: enc.requested } : {}),
+        ...(enc.note ? { label_note: enc.note } : {}),
+    };
+}
+
+function encodingError(enc, raw) {
+    return reply({
+        error: enc.error,
+        encoding: asciiSafeName(String(raw)),
+        ...(enc.hint ? { hint: enc.hint } : {}),
+    });
+}
+
+const pathSchema = { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false };
+
+export default Plugin.define({
+    id: "encoding",
+    async setup(ctx) {
+        await ctx.tool.transform((editor) => {
+            editor.namespace({
+                name: "encoding",
+                description:
+                    "Read and write files whose bytes must stay in an explicitly named non-UTF-8 encoding " +
+                    "(user statement or project declaration, e.g. CP1251 for .pas/.dfm/.lpi/.dpr). " +
+                    "Never substitute a guessed encoding. Writers obey the agent's edit permission; readers " +
+                    "obey the read permission.",
+            });
+
+            editor.add({
+                name: "detect",
+                description:
+                    "Report a file's byte class (utf-8, utf-8-bom, utf-16, ascii, non-utf8), newline style " +
+                    "(crlf, lf, cr, mixed, none) and size. Never guesses the encoding.",
+                input: pathSchema,
+                options: { namespace: "encoding", codemode: true },
+                execute: async (input, context) => {
+                    const abs = resolveTarget(ctx, input.path);
+                    if (abs === null) return reply({ error: "invalid-path" });
+                    await assertAccess(ctx, context, "read", abs);
+                    const file = readBytes(abs, true);
+                    if (file.failure) return file.failure;
+                    const data = file.data;
+                    return reply({
+                        path: abs,
+                        encoding: classifyBytes(data),
+                        newlines: newlineStyle(data),
+                        bytes: data.length,
+                    });
+                },
+            });
+
+            editor.add({
+                name: "read",
+                description:
+                    "Decode a file with the explicitly named encoding and return its text (normalized to LF, " +
+                    "with a line window). Refuses bytes that already look UTF-8/UTF-16 unless force=true. " +
+                    "Use for reading real Cyrillic comments/strings in CP1251 sources instead of the read tool's mojibake.",
+                input: {
+                    type: "object",
+                    properties: {
+                        path: { type: "string" },
+                        encoding: { type: "string" },
+                        offset: { type: "integer", description: "first line, 1-based (default 1)" },
+                        limit: { type: "integer", description: `max lines (default 2000, capped at ${MAX_LINES})` },
+                        force: { type: "boolean" },
+                    },
+                    required: ["path", "encoding"],
+                    additionalProperties: false,
+                },
+                options: { namespace: "encoding", codemode: true },
+                execute: async (input, context) => {
+                    const abs = resolveTarget(ctx, input.path);
+                    if (abs === null) return reply({ error: "invalid-path" });
+                    const enc = resolveEncoding(input.encoding);
+                    if (enc.error) return encodingError(enc, input.encoding);
+                    await assertAccess(ctx, context, "read", abs);
+                    const file = readBytes(abs, true);
+                    if (file.failure) return file.failure;
+                    const data = file.data;
+                    const kind = classifyBytes(data);
+                    if (conflicts(kind, enc.label) && input.force !== true) {
+                        return reply({
+                            error: "encoding-conflict",
+                            ...encodingFields(enc),
+                            detected: kind,
+                            hint: "pass force=true to decode these bytes as the stated encoding",
+                        });
+                    }
+                    const decoded = decodeStrict(data, enc.label);
+                    if (decoded.error) return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
+                    const lines = decoded.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+                    const start = Math.max(1, Math.floor(input.offset ?? 1));
+                    const count = Math.min(MAX_LINES, Math.max(0, Math.floor(input.limit ?? 2000)));
+                    const window = lines.slice(start - 1, start - 1 + count);
+                    const header = report({
+                        path: abs,
+                        ...encodingFields(enc),
+                        detected: kind,
+                        newlines: newlineStyle(data),
+                        bytes: data.length,
+                        lines: lines.length,
+                        window: window.length ? `${start}-${start + window.length - 1}` : "empty",
+                        truncated: start - 1 + window.length < lines.length ? "yes" : "no",
+                    });
+                    return { content: `${header}\n--- text (LF-normalized) ---\n${window.join("\n")}` };
+                },
+            });
+
+            editor.add({
+                name: "write",
+                description:
+                    "Encode text with the explicitly named encoding and overwrite the file. newline: keep " +
+                    "(current style, dominant style when mixed, LF for new files), crlf, lf or cr. Refuses " +
+                    "UTF-8/UTF-16-stored bytes unless force=true; on unencodable characters nothing is written. " +
+                    "Verifies the round-trip after writing.",
+                input: {
+                    type: "object",
+                    properties: {
+                        path: { type: "string" },
+                        encoding: { type: "string" },
+                        text: { type: "string" },
+                        newline: { type: "string", enum: ["keep", "crlf", "lf", "cr"] },
+                        force: { type: "boolean" },
+                    },
+                    required: ["path", "encoding", "text"],
+                    additionalProperties: false,
+                },
+                options: { namespace: "encoding", codemode: true },
+                execute: async (input, context) => {
+                    const abs = resolveTarget(ctx, input.path);
+                    if (abs === null) return reply({ error: "invalid-path" });
+                    const enc = resolveEncoding(input.encoding);
+                    if (enc.error) return encodingError(enc, input.encoding);
+                    await assertAccess(ctx, context, "edit", abs);
+                    const existing = readBytes(abs, false);
+                    if (existing.failure) return existing.failure;
+                    const data = existing.data;
+                    const exists = data !== null;
+                    const kind = exists ? classifyBytes(data) : "missing";
+                    const currentNewlines = exists ? newlineStyle(data) : "none";
+                    if (conflicts(kind, enc.label) && input.force !== true) {
+                        return reply({
+                            error: "encoding-conflict",
+                            ...encodingFields(enc),
+                            detected: kind,
+                            hint: "pass force=true only when this file must be stored in the stated encoding",
+                        });
+                    }
+                    let style = input.newline ?? "keep";
+                    if (style === "keep") {
+                        if (currentNewlines === "none") style = "lf";
+                        else if (currentNewlines === "mixed") style = dominantNewline(data);
+                        else style = currentNewlines;
+                    }
+                    const text = normalizeNewlineText(input.text, style);
+                    const encoded = encodeText(text, enc.label);
+                    if (encoded.error === "not-supported") {
+                        return reply({
+                            error: "not-supported",
+                            ...encodingFields(enc),
+                            hint: "writing supports UTF-8, UTF-16 and single-byte code pages",
+                        });
+                    }
+                    if (encoded.error) {
+                        return reply({
+                            error: encoded.error,
+                            ...encodingFields(enc),
+                            position: encoded.position,
+                            character: encoded.character,
+                        });
+                    }
+                    let roundtrip = "ok";
+                    try {
+                        const back = decodeStrict(encoded.bytes, enc.label);
+                        if (back.error || back.text !== text) roundtrip = "mismatch";
+                    } catch {
+                        roundtrip = "mismatch";
+                    }
+                    try {
+                        fs.mkdirSync(path.dirname(abs), { recursive: true });
+                        fs.writeFileSync(abs, encoded.bytes);
+                    } catch (e) {
+                        return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
+                    }
+                    return reply({
+                        path: abs,
+                        ...encodingFields(enc),
+                        newlines: newlineStyle(encoded.bytes),
+                        bytes: encoded.bytes.length,
+                        roundtrip,
+                    });
+                },
+            });
+
+            editor.add({
+                name: "fix_newlines",
+                description:
+                    "Convert a file's line endings in place at byte level (encoding bytes untouched, no encoding " +
+                    "argument). Refuses UTF-16 or NUL-containing files. Only on an explicit user request; idempotent.",
+                input: {
+                    type: "object",
+                    properties: { path: { type: "string" }, to: { type: "string", enum: ["crlf", "lf", "cr"] } },
+                    required: ["path", "to"],
+                    additionalProperties: false,
+                },
+                options: { namespace: "encoding", codemode: true },
+                execute: async (input, context) => {
+                    const abs = resolveTarget(ctx, input.path);
+                    if (abs === null) return reply({ error: "invalid-path" });
+                    await assertAccess(ctx, context, "edit", abs);
+                    const file = readBytes(abs, true);
+                    if (file.failure) return file.failure;
+                    const data = file.data;
+                    if (classifyBytes(data) === "utf-16" || data.includes(0)) {
+                        return reply({
+                            error: "unsafe-encoding",
+                            path: abs,
+                            hint: "file looks UTF-16 or binary; normalize via encoding_read/encoding_write with a named encoding",
+                        });
+                    }
+                    const before = newlineStyle(data);
+                    const fixed = fixNewlineBytes(data, input.to);
+                    if (fixed.equals(data)) return reply({ path: abs, newlines: before, changed: "no" });
+                    try {
+                        fs.writeFileSync(abs, fixed);
+                    } catch (e) {
+                        return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
+                    }
+                    return reply({
+                        path: abs,
+                        newlines_before: before,
+                        newlines_after: newlineStyle(fixed),
+                        changed: "yes",
+                        bytes: fixed.length,
+                    });
+                },
+            });
+        });
+    },
+});

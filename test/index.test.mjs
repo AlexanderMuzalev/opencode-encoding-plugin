@@ -155,5 +155,39 @@ ok("write keeps the BE BOM", fields(wrBe).bom === "utf-16be" && fs.readFileSync(
 const wrLe = await h.tools.write.execute({ path: beFile, encoding: "utf-16le", text: "Hi", bom: "keep" }, context);
 ok("BOM mismatch on write -> bom-conflict", fields(wrLe).error === "bom-conflict", JSON.stringify(fields(wrLe)));
 
+// 9. round-trip abort, atomic write, mixed newlines, line windows
+const mismatchPath = inTmp("mismatch.pas");
+const mismatch = await h.tools.write.execute({ path: mismatchPath, encoding: "utf-8", text: "\ud800" }, context);
+ok("round-trip mismatch is an error", fields(mismatch).error === "roundtrip-mismatch", JSON.stringify(fields(mismatch)));
+ok("round-trip mismatch wrote nothing", !fs.existsSync(mismatchPath));
+
+ok("atomic write leaves no temp files", fs.readdirSync(tmp).filter((n) => n.endsWith(".tmp")).length === 0);
+
+const mixedFile = inTmp("mixed.pas");
+fs.writeFileSync(mixedFile, Buffer.from("a\r\nb\nc\r\n", "ascii"));
+const mixedWr = await h.tools.write.execute({ path: mixedFile, encoding: "windows-1251", text: "a\nb\nc\n" }, context);
+ok("mixed newlines are refused, not collapsed", fields(mixedWr).error === "mixed-newlines", JSON.stringify(fields(mixedWr)));
+ok("mixed newline file is untouched", fs.readFileSync(mixedFile).equals(Buffer.from("a\r\nb\nc\r\n", "ascii")));
+
+const linesFile = inTmp("lines.pas");
+fs.writeFileSync(linesFile, Buffer.from("a\nb\nc\n", "ascii"));
+const rdLines = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii" }, context);
+ok("no phantom trailing line", fields(rdLines).lines === "3", JSON.stringify(fields(rdLines)));
+ok("read reports lf newlines", fields(rdLines).newlines === "lf");
+const past = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii", offset: 99 }, context);
+ok("offset past end reports truncation", fields(past).truncated === "yes", JSON.stringify(fields(past)));
+const capped = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii", limit: 999999 }, context);
+ok("limit is capped", fields(capped).truncated === "no");
+
+const u16File = inTmp("u16.pas");
+fs.writeFileSync(u16File, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Hi\r\nThere\r\n", "utf16le")]));
+const u16Wr = await h.tools.write.execute({ path: u16File, encoding: "utf-16le", text: "Hi\nThere\n", newline: "keep" }, context);
+ok("utf-16 CRLF is not misread as mixed", fields(u16Wr).newlines === "crlf", JSON.stringify(fields(u16Wr)));
+ok("utf-16 keeps its BOM after write", fs.readFileSync(u16File).subarray(0, 2).equals(Buffer.from([0xff, 0xfe])));
+ok("utf-16 write produced CRLF code units", fs.readFileSync(u16File).includes(Buffer.from([0x0d, 0x00, 0x0a, 0x00])));
+
+const detU16 = await h.tools.detect.execute({ path: u16File }, context);
+ok("detect reports crlf for utf-16", fields(detU16).newlines === "crlf", JSON.stringify(fields(detU16)));
+
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -18,7 +18,6 @@ import {
     classifyBytes,
     conflicts,
     decodeStrict,
-    dominantNewline,
     encodeText,
     fixNewlineBytes,
     formatReport,
@@ -26,6 +25,8 @@ import {
     normalizeNewlineText,
     resolveEncoding,
     splitBOM,
+    splitLines,
+    textNewlineStyle,
 } from "./core.js";
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -95,6 +96,25 @@ function readBytes(abs, required) {
     }
 }
 
+function atomicWrite(abs, bytes) {
+    // Follow symlinks so a link is updated, not replaced by a regular file,
+    // then swap a temp file into place so a failed write never truncates the
+    // original. Callers wrap this in their own error handling.
+    const target = statOrNull(abs) ? (() => {
+        try { return fs.realpathSync(abs); } catch { return abs; }
+    })() : abs;
+    const dir = path.dirname(target);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+    try {
+        fs.writeFileSync(tmp, bytes, { flag: "wx" });
+        fs.renameSync(tmp, target);
+    } catch (e) {
+        try { fs.unlinkSync(tmp); } catch { /* already removed */ }
+        throw e;
+    }
+}
+
 function encodingFields(enc) {
     return {
         encoding: enc.label,
@@ -140,11 +160,17 @@ export default Plugin.define({
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
+                    const bom = bomInfo(data);
+                    let newlines = newlineStyle(data);
+                    if (bom && bom.encoding.startsWith("utf-16")) {
+                        const dec = decodeStrict(splitBOM(data).body, bom.encoding);
+                        if (!dec.error) newlines = textNewlineStyle(dec.text);
+                    }
                     return reply({
                         path: abs,
                         encoding: classifyBytes(data),
-                        bom: bomInfo(data)?.encoding ?? "none",
-                        newlines: newlineStyle(data),
+                        bom: bom?.encoding ?? "none",
+                        newlines,
                         bytes: data.length,
                     });
                 },
@@ -199,21 +225,22 @@ export default Plugin.define({
                     }
                     const decoded = decodeStrict(body, enc.label);
                     if (decoded.error) return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
-                    const lines = decoded.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+                    const lines = splitLines(decoded.text);
                     const start = Math.max(1, Math.floor(input.offset ?? 1));
                     const count = Math.min(MAX_LINES, Math.max(0, Math.floor(input.limit ?? 2000)));
                     const window = lines.slice(start - 1, start - 1 + count);
+                    const truncated = start > 1 || start - 1 + window.length < lines.length ? "yes" : "no";
                     const header = report({
                         path: abs,
                         ...encodingFields(enc),
                         detected: kind,
                         bom: bomEncoding ?? "none",
                         force: input.force === true ? "yes" : "no",
-                        newlines: newlineStyle(data),
+                        newlines: textNewlineStyle(decoded.text),
                         bytes: data.length,
                         lines: lines.length,
                         window: window.length ? `${start}-${start + window.length - 1}` : "empty",
-                        truncated: start - 1 + window.length < lines.length ? "yes" : "no",
+                        truncated,
                     });
                     return { content: `${header}\n--- text (LF-normalized) ---\n${window.join("\n")}` };
                 },
@@ -222,11 +249,11 @@ export default Plugin.define({
             editor.add({
                 name: "write",
                 description:
-                    "Encode text with the explicitly named encoding and overwrite the file. newline: keep " +
-                    "(current style, dominant style when mixed, LF for new files), crlf, lf or cr. " +
-                    "bom: keep (default, preserves the existing BOM), none, utf-8, utf-16le or utf-16be; " +
-                    "a BOM must match the named encoding. Refuses UTF-8/UTF-16-stored bytes unless force=true; " +
-                    "on unencodable characters nothing is written. Verifies the round-trip after writing.",
+                    "Encode text with the explicitly named encoding and atomically overwrite the file. " +
+                    "newline: keep (current style, LF for new files), crlf, lf or cr; mixed styles must be " +
+                    "resolved explicitly. bom: keep (default, preserves the existing BOM), none, utf-8, " +
+                    "utf-16le or utf-16be; a BOM must match the named encoding. Refuses UTF-8/UTF-16-stored " +
+                    "bytes unless force=true; nothing is written on unencodable characters or a failed round-trip.",
                 input: {
                     type: "object",
                     properties: {
@@ -252,7 +279,11 @@ export default Plugin.define({
                     const data = existing.data;
                     const exists = data !== null;
                     const kind = exists ? classifyBytes(data) : "missing";
-                    const currentNewlines = exists ? newlineStyle(data) : "none";
+                    let currentNewlines = exists ? newlineStyle(data) : "none";
+                    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
+                        const dec = decodeStrict(splitBOM(data).body, enc.label);
+                        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
+                    }
                     const existingBom = exists ? bomInfo(data) : null;
                     const bomChoice = input.bom ?? "keep";
                     const bomEncoding = bomChoice === "keep"
@@ -278,8 +309,14 @@ export default Plugin.define({
                     let style = input.newline ?? "keep";
                     if (style === "keep") {
                         if (currentNewlines === "none") style = "lf";
-                        else if (currentNewlines === "mixed") style = dominantNewline(data);
-                        else style = currentNewlines;
+                        else if (currentNewlines === "mixed") {
+                            return reply({
+                                error: "mixed-newlines",
+                                path: abs,
+                                newlines: currentNewlines,
+                                hint: "mixed newlines cannot be reconstructed from LF-normalized text; pass newline=crlf|lf|cr explicitly",
+                            });
+                        } else style = currentNewlines;
                     }
                     const text = normalizeNewlineText(input.text, style);
                     const encoded = encodeText(text, enc.label);
@@ -298,29 +335,33 @@ export default Plugin.define({
                             character: encoded.character,
                         });
                     }
-                    let roundtrip = "ok";
-                    try {
-                        const back = decodeStrict(encoded.bytes, enc.label);
-                        if (back.error || back.text !== text) roundtrip = "mismatch";
-                    } catch {
-                        roundtrip = "mismatch";
+                    const back = decodeStrict(encoded.bytes, enc.label);
+                    if (back.error || back.text !== text) {
+                        return reply({
+                            error: "roundtrip-mismatch",
+                            path: abs,
+                            ...encodingFields(enc),
+                            hint: "encoded bytes do not decode back to the requested text; nothing was written",
+                        });
                     }
                     const bytes = bomEncoding
                         ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
                         : encoded.bytes;
                     try {
-                        fs.mkdirSync(path.dirname(abs), { recursive: true });
-                        fs.writeFileSync(abs, bytes);
+                        atomicWrite(abs, bytes);
                     } catch (e) {
                         return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
                     }
+                    const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")
+                        ? textNewlineStyle(text)
+                        : newlineStyle(bytes);
                     return reply({
                         path: abs,
                         ...encodingFields(enc),
                         bom: bomEncoding ?? "none",
-                        newlines: newlineStyle(bytes),
+                        newlines,
                         bytes: bytes.length,
-                        roundtrip,
+                        roundtrip: "ok",
                     });
                 },
             });
@@ -355,7 +396,7 @@ export default Plugin.define({
                     const fixed = fixNewlineBytes(data, input.to);
                     if (fixed.equals(data)) return reply({ path: abs, newlines: before, changed: "no" });
                     try {
-                        fs.writeFileSync(abs, fixed);
+                        atomicWrite(abs, fixed);
                     } catch (e) {
                         return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
                     }

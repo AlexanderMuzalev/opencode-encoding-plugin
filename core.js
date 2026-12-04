@@ -166,7 +166,11 @@ export function resolveEncoding(name) {
     }
     if (LEGACY_LABELS.has(key)) {
         const label = LEGACY_LABELS.get(key);
-        return { label, requested, note: `${requested} interpreted as ${label}` };
+        return {
+            label,
+            requested,
+            ...(key !== label ? { note: `${requested} interpreted as ${label}` } : {}),
+        };
     }
     let label;
     try {
@@ -320,4 +324,20 @@ export function splitLines(text) {
     const parts = t.split("\n");
     if (parts[parts.length - 1] === "") parts.pop();
     return parts;
+}
+
+export function textNewlineStyle(text) {
+    // Count line breaks in decoded text, not raw bytes: in UTF-16 a CRLF is
+    // 0D 00 0A 00, which byte-level newlineStyle() would call "mixed".
+    const counts = { crlf: 0, lf: 0, cr: 0 };
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === "\r") {
+            if (text[i + 1] === "\n") { counts.crlf++; i++; }
+            else counts.cr++;
+        } else if (text[i] === "\n") counts.lf++;
+    }
+    const present = ["crlf", "lf", "cr"].filter((s) => counts[s] > 0);
+    if (present.length === 0) return "none";
+    if (present.length > 1) return "mixed";
+    return present[0];
 }

@@ -4,7 +4,7 @@
 import {
     classifyBytes, newlineStyle, newlineCounts, dominantNewline, fixNewlineBytes,
     resolveLabel, resolveEncoding, conflicts, decodeStrict, encodeText, normalizeNewlineText,
-    formatReport, splitLines, safeValue,
+    formatReport, splitLines, safeValue, textNewlineStyle,
     bomInfo, splitBOM, bomBytes, bomMatches, looksLikeBOMlessUTF16, looksLikeBinary,
 } from "../core.js";
 
@@ -171,6 +171,13 @@ ok("cp1251 text is not binary", looksLikeBinary(mixed) === false);
 ok("utf-8 BOM + text is not binary", looksLikeBinary(bom) === false);
 ok("plain ascii is not binary", looksLikeBinary(Buffer.from("unit Foo;\r\nend.")) === false);
 ok("utf16 BOM still classified utf-16", classifyBytes(u16bom) === "utf-16");
+
+// 22. newline style measured on decoded text (matters for UTF-16)
+ok("textNewlineStyle crlf", textNewlineStyle("a\r\nb\r\n") === "crlf");
+ok("textNewlineStyle lf", textNewlineStyle("a\nb\n") === "lf");
+ok("textNewlineStyle cr", textNewlineStyle("a\rb\r") === "cr");
+ok("textNewlineStyle mixed", textNewlineStyle("a\r\nb\nc") === "mixed");
+ok("textNewlineStyle none", textNewlineStyle("abc") === "none");
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -110,7 +110,17 @@ function atomicWrite(abs, bytes) {
     const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.${nonce}.tmp`);
     try {
         fs.writeFileSync(tmp, bytes, { flag: "wx" });
-        fs.renameSync(tmp, target);
+        // Windows can briefly hold a freshly written file (indexer / antivirus),
+        // making the replace fail with EPERM. Retry a few times before giving up.
+        for (let attempt = 0; ; attempt++) {
+            try {
+                fs.renameSync(tmp, target);
+                break;
+            } catch (e) {
+                if (attempt >= 4 || (e.code !== "EPERM" && e.code !== "EACCES")) throw e;
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+            }
+        }
     } catch (e) {
         try { fs.unlinkSync(tmp); } catch { /* already removed */ }
         throw e;

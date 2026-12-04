@@ -99,6 +99,15 @@ ok("write asserts edit", h.assertions.some((a) => a.action === "edit" && a.resou
 ok("edit approval can be saved", h.assertions.some((a) => a.action === "edit" && a.save[0] === inTmp("out.pas")));
 ok("write succeeded", fields(wr).roundtrip === "ok", JSON.stringify(fields(wr)));
 
+// Repeated writes exercise the atomic replace; Windows can transiently EPERM.
+const stressFile = inTmp("stress.pas");
+let stressOk = true;
+for (let i = 0; i < 25; i++) {
+    const r = await h.tools.write.execute({ path: stressFile, encoding: "us-ascii", text: `line ${i}\n` }, context);
+    if (fields(r).error) { stressOk = false; break; }
+}
+ok("repeated atomic writes do not fail with EPERM", stressOk);
+
 const fx = await h.tools.fix_newlines.execute({ path: target, to: "lf" }, context);
 ok("fix_newlines asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === target));
 ok("fix_newlines changed the file", fields(fx).changed === "yes");

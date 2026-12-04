@@ -1,0 +1,46 @@
+# opencode-encoding-plugin
+
+OpenCode tools for source files whose bytes must stay in an explicitly named
+non-UTF-8 encoding (CP1251 `.pas`/`.dfm`/`.lpi`/`.dpr`, KOI8-R, etc.). The
+built-in `read`/`write`/`edit` tools re-encode through UTF-8; these tools do not.
+
+## Tools
+
+All tools live in the `encoding` Code Mode namespace.
+
+| Tool | Purpose |
+| --- | --- |
+| `encoding_detect` | Report byte class, BOM, newline style, size. Never guesses the encoding. |
+| `encoding_read` | Decode a file with the explicitly named encoding; returns LF-normalized text with a line window. |
+| `encoding_write` | Encode text with the explicitly named encoding and overwrite the file atomically. |
+| `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
+
+`encoding` is the name the user stated (or a project declaration), never a guess.
+Writers assert the `edit` permission; readers and `detect` assert `read`. Paths
+outside the active Location also assert `external_directory`.
+
+## Encoding labels
+
+Use an explicit label. WHATWG canonical labels are used, with two additions:
+
+- `latin1` / `iso-8859-1` mean true ISO-8859-1 (byte `0x80` is U+0080), not
+  WHATWG's `windows-1252` substitution.
+- `us-ascii` / `ascii` mean strict 7-bit ASCII.
+- `utf-16` / `unicode` are rejected as ambiguous; use `utf-16le` or `utf-16be`
+  (a BOM, when present, must match).
+
+BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
+the default). `write` refuses to silently collapse mixed newline styles and
+aborts without writing if the encode/decode round-trip does not match.
+
+## Install
+
+Add the directory to `plugins` in `opencode.jsonc`, or place it under
+`.opencode/plugins/`. For a published package, `package.json` declares the
+`@opencode/plugin` dependency.
+
+## Test
+
+```sh
+npm test
+```

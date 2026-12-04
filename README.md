@@ -35,9 +35,49 @@ aborts without writing if the encode/decode round-trip does not match.
 
 ## Install
 
-Add the directory to `plugins` in `opencode.jsonc`, or place it under
-`.opencode/plugins/`. For a published package, `package.json` declares the
-`@opencode/plugin` dependency.
+This plugin is used straight from a local directory — no publish step or
+installer is needed. OpenCode loads local plugin directories directly, and
+config changes reload live.
+
+### 1. Zero-config local discovery (simplest)
+
+Drop (or symlink) this directory into a discovered plugins folder:
+
+```text
+.opencode/plugins/encoding/     # project-local
+~/.config/opencode/plugins/     # global (all projects)
+```
+
+OpenCode auto-loads immediate plugin package directories there — no config
+entry at all. A `plugins/` directory beside a project-root `opencode.jsonc`
+is **not** auto-discovered; use option 2 for that layout.
+
+### 2. Local directory via config
+
+Add one entry to `opencode.jsonc`. Relative paths resolve **from the config
+file that contains them**:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./plugins/encoding"]
+}
+```
+
+`plugins` arrays from global, project and `.opencode/` configs merge rather
+than replace each other, so this does not wipe unrelated settings. No restart
+is needed; use `/reload` to force a full reload.
+
+Notes:
+
+- Configured local paths must be **directories**, not a single file.
+- Put the entry in the global config if you want the plugin available in every
+  project and Desktop window.
+- Changes to unwatched local dependencies may need `opencode service restart`.
+- Do not hand-edit config from a script: JSONC comments, `$schema` and
+  unrelated settings are easy to clobber.
+
+Verify with `opencode plugin list`, or call `encoding_detect` on a file.
 
 ## Test
 

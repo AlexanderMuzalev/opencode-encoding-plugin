@@ -3,7 +3,8 @@
 // cp1251 only in the fill-in of undefined bytes (0x81 -> U+0403), which round-trips.
 import {
     classifyBytes, newlineStyle, newlineCounts, dominantNewline, fixNewlineBytes,
-    resolveLabel, conflicts, decodeStrict, encodeText, normalizeNewlineText,
+    resolveLabel, resolveEncoding, conflicts, decodeStrict, encodeText, normalizeNewlineText,
+    formatReport, splitLines, safeValue,
 } from "../core.js";
 
 let fails = 0;
@@ -124,6 +125,29 @@ const gr = encodeText(greek, "windows-1253");
 ok("windows-1253 write no longer not-supported", !gr.error, gr.error || "");
 ok("windows-1253 round-trip", !gr.error && decodeStrict(gr.bytes, "windows-1253").text === greek);
 ok("unencodable in windows-1253 stays an error", encodeText("\u0416", "windows-1253").error === "unencodable");
+
+// 18. precise legacy labels and no silent canonicalization
+ok("latin1 -> true iso-8859-1", resolveEncoding("latin1").label === "iso-8859-1");
+ok("iso-8859-1 -> iso-8859-1", resolveEncoding("iso-8859-1").label === "iso-8859-1");
+ok("windows-1252 unchanged", resolveEncoding("windows-1252").label === "windows-1252");
+ok("ascii -> us-ascii", resolveEncoding("ascii").label === "us-ascii");
+ok("0x80 is U+0080 in latin1", decodeStrict(Buffer.from([0x80]), "iso-8859-1").text === "\u0080");
+ok("0x80 is not EUR in latin1", decodeStrict(Buffer.from([0x80]), "windows-1252").text === "\u20ac");
+ok("latin1 byte identity", [...encodeText("caf\u00e9", "iso-8859-1").bytes].join(",") === "99,97,102,233");
+ok("us-ascii rejects high bytes", decodeStrict(Buffer.from([0x41, 0xe9]), "us-ascii").error === "decode-failed");
+ok("us-ascii write rejects non-ascii", encodeText("caf\u00e9", "us-ascii").error === "unencodable");
+ok("utf-16 is refused as ambiguous", resolveEncoding("utf-16").error === "ambiguous-encoding");
+ok("unicode is refused as ambiguous", resolveEncoding("unicode").error === "ambiguous-encoding");
+ok("utf-16le stays explicit", resolveEncoding("utf-16le").label === "utf-16le");
+ok("cp1251 note is surfaced", resolveEncoding("cp1251").note !== undefined);
+
+// 19. safe report output and line splitting
+ok("newline in a value cannot inject a header", formatReport({ path: "a\nb=evil" }) === "path=a\\u000ab=evil");
+ok("undefined values are blank", formatReport({ a: undefined }) === "a=");
+ok("safeValue escapes control chars", safeValue("x\u0000y") === "x\\u0000y");
+ok("trailing newline adds no phantom line", splitLines("a\nb\nc\n").length === 3);
+ok("empty text has no lines", splitLines("").length === 0);
+ok("crlf is normalized", JSON.stringify(splitLines("a\r\nb\r\n")) === JSON.stringify(["a", "b"]));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

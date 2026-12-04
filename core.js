@@ -76,6 +76,46 @@ export function resolveLabel(name) {
     }
 }
 
+// WHATWG collapses several legacy names onto other code pages (latin1 ->
+// windows-1252, utf-16 -> utf-16le). For a tool whose contract is "the
+// encoding the user named", that silent substitution is wrong: implement the
+// legacy encodings precisely, and refuse endian-ambiguous UTF-16 labels.
+const LEGACY_LABELS = new Map([
+    ["latin1", "iso-8859-1"], ["latin-1", "iso-8859-1"],
+    ["iso-8859-1", "iso-8859-1"], ["iso8859-1", "iso-8859-1"],
+    ["iso_8859-1", "iso-8859-1"], ["l1", "iso-8859-1"],
+    ["us-ascii", "us-ascii"], ["ascii", "us-ascii"], ["usascii", "us-ascii"],
+]);
+const AMBIGUOUS_LABELS = new Set(["utf-16", "utf16", "unicode", "ucs-2", "ucs2"]);
+
+export function resolveEncoding(name) {
+    if (typeof name !== "string" || name.trim() === "") {
+        return { error: "unknown-encoding" };
+    }
+    const requested = name.trim();
+    const key = requested.toLowerCase();
+    if (AMBIGUOUS_LABELS.has(key)) {
+        return {
+            error: "ambiguous-encoding",
+            requested,
+            hint: "name utf-16le or utf-16be explicitly; a BOM, if present, must match",
+        };
+    }
+    if (LEGACY_LABELS.has(key)) {
+        const label = LEGACY_LABELS.get(key);
+        return { label, requested, note: `${requested} interpreted as ${label}` };
+    }
+    let label;
+    try {
+        label = new TextDecoder(requested).encoding;
+    } catch {
+        return { error: "unknown-encoding", requested };
+    }
+    // Never canonicalize silently: the tool reports `requested` and `note`.
+    const note = label !== key ? `WHATWG canonical label for ${requested} is ${label}` : undefined;
+    return { label, requested, note };
+}
+
 export function conflicts(kind, label) {
     if ((kind === "utf-8" || kind === "utf-8-bom") && label !== "utf-8") return true;
     if (kind === "utf-16" && label !== "utf-16le" && label !== "utf-16be") return true;
@@ -88,6 +128,19 @@ export function decodeStrict(b, label) {
     // instead of silently emitting U+FFFD. A real U+FFFD character in a valid
     // UTF-8 stream (EF BF BD) is therefore accepted. ignoreBOM keeps BOM
     // handling explicit in splitBOM() instead of silently stripping it here.
+    if (label === "iso-8859-1") {
+        let text = "";
+        for (let i = 0; i < b.length; i++) text += String.fromCharCode(b[i]);
+        return { text };
+    }
+    if (label === "us-ascii") {
+        let text = "";
+        for (let i = 0; i < b.length; i++) {
+            if (b[i] >= 0x80) return { error: "decode-failed", position: String(i) };
+            text += String.fromCharCode(b[i]);
+        }
+        return { text };
+    }
     try {
         const text = new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(b);
         return { text };
@@ -134,6 +187,21 @@ function singleByteEncoderMap(label) {
 
 export function encodeText(text, label) {
     if (label === "utf-8") return { bytes: Buffer.from(text, "utf-8") };
+    if (label === "iso-8859-1" || label === "us-ascii") {
+        const limit = label === "us-ascii" ? 0x80 : 0x100;
+        const out = Buffer.alloc(text.length);
+        for (let i = 0; i < text.length; i++) {
+            const code = text.charCodeAt(i);
+            if (code >= limit) {
+                return {
+                    error: "unencodable", encoding: label, position: String(i),
+                    character: "U+" + code.toString(16).toUpperCase(),
+                };
+            }
+            out[i] = code;
+        }
+        return { bytes: out };
+    }
     if (label === "utf-16le" || label === "utf-16be") {
         const le = Buffer.from(text, "utf16le");
         if (label === "utf-16le") return { bytes: le };
@@ -168,4 +236,25 @@ export function encodeText(text, label) {
 export function asciiSafeName(name) {
     // Report-safe rendering of a possibly non-ASCII codec name.
     return /^[\x20-\x7e]*$/.test(name) ? name : JSON.stringify(name);
+}
+
+export function safeValue(v) {
+    // Keep key=value output parseable: a control character in a path must not
+    // be able to inject a fake header line into the tool result.
+    if (v === undefined || v === null) return "";
+    return String(v).replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) =>
+        "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+export function formatReport(fields) {
+    return Object.entries(fields).map(([k, v]) => `${k}=${safeValue(v)}`).join("\n");
+}
+
+export function splitLines(text) {
+    // LF-normalized text with no phantom trailing element for a final newline.
+    const t = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (t === "") return [];
+    const parts = t.split("\n");
+    if (parts[parts.length - 1] === "") parts.pop();
+    return parts;
 }

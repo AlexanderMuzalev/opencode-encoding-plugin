@@ -366,6 +366,18 @@ const edExpected = Buffer.concat([
 ok("edit is byte-exact outside the replacement", fs.readFileSync(cpEditFile).equals(edExpected));
 ok("edit asserts edit permission", h.assertions.some((a) => a.action === "edit" && a.resources[0] === cpEditFile));
 
+// Win32 may collapse trailing spaces, so use a leading space there.
+const spacedName = process.platform === "win32" ? " note.txt" : "note.txt ";
+fs.writeFileSync(inTmp("note.txt"), "before");
+fs.writeFileSync(inTmp(spacedName), "before", { flag: "wx" });
+await h.tools.edit.execute({
+    path: spacedName, encoding: "us-ascii", oldString: "before", newString: "after",
+}, context);
+const spacedText = fs.readFileSync(inTmp(spacedName), "utf8");
+const neighborText = fs.readFileSync(inTmp("note.txt"), "utf8");
+ok("edit preserves significant spaces in the filename",
+    spacedText === "after" && neighborText === "before", JSON.stringify({ spacedText, neighborText }));
+
 const edNo = await h.tools.edit.execute({ path: cpEditFile, encoding: "windows-1251", oldString: "NOT THERE", newString: "X" }, context);
 ok("no-match writes nothing", fields(edNo).error === "no-match" && fs.readFileSync(cpEditFile).equals(edExpected));
 const edBad = await h.tools.edit.execute({ path: cpEditFile, encoding: "windows-1251", oldString: "\u041c\u0438\u0440", newString: "\u{1F600}" }, context);

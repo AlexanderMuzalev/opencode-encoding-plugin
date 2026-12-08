@@ -58,10 +58,9 @@ function canonicalPath(abs) {
 }
 
 function resolveTarget(ctx, p) {
-    if (typeof p !== "string" || p.trim() === "") return { failure: reply({ error: "invalid-path" }) };
+    if (typeof p !== "string" || p === "") return { failure: reply({ error: "invalid-path" }) };
     const dir = locationDir(ctx);
-    const raw = p.trim();
-    const requested = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(dir, raw);
+    const requested = path.isAbsolute(p) ? path.normalize(p) : path.resolve(dir, p);
     try {
         return { abs: canonicalPath(requested), dir: canonicalPath(dir) };
     } catch (e) {

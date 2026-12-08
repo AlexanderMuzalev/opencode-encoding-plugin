@@ -121,12 +121,21 @@ function readBytes(abs, required) {
 function atomicWrite(target, bytes) {
     // Swap a temp file into the authorized path so a failed write never
     // truncates the original. Callers wrap this in their own error handling.
+    const existing = fs.statSync(target, { throwIfNoEntry: false });
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
     const nonce = Math.random().toString(36).slice(2);
     const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.${nonce}.tmp`);
+    // A missing target uses Node's default mode for new files (0666 before umask).
+    // On POSIX, replacements start without group or other access.
+    const fd = fs.openSync(tmp, "wx", existing ? existing.mode & 0o600 : 0o666);
     try {
-        fs.writeFileSync(tmp, bytes, { flag: "wx" });
+        try {
+            fs.writeFileSync(fd, bytes);
+            if (existing) fs.fchmodSync(fd, existing.mode & 0o777);
+        } finally {
+            fs.closeSync(fd);
+        }
         // Windows can briefly hold a freshly written file (indexer / antivirus),
         // making the replace fail with EPERM. Retry a few times before giving up.
         for (let attempt = 0; ; attempt++) {

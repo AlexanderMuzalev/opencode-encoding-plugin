@@ -111,6 +111,44 @@ ok("write asserts edit", h.assertions.some((a) => a.action === "edit" && a.resou
 ok("edit approval can be saved", h.assertions.some((a) => a.action === "edit" && a.save[0] === inTmp("out.pas")));
 ok("write succeeded", fields(wr).roundtrip === "ok", JSON.stringify(fields(wr)));
 
+if (process.platform !== "win32") {
+    const script = inTmp("mode.sh");
+    fs.writeFileSync(script, "echo before\n");
+    fs.chmodSync(script, 0o750);
+    const previousUmask = process.umask(0o077);
+    try {
+        const result = await h.tools.write.execute({ path: script, encoding: "us-ascii", text: "echo after\n" }, context);
+        const mode = fs.statSync(script).mode & 0o777;
+        ok("write preserves executable permissions despite a stricter umask",
+            fields(result).roundtrip === "ok" && mode === 0o750 && fs.readFileSync(script, "ascii") === "echo after\n",
+            `mode=${mode.toString(8)}`);
+    } finally {
+        process.umask(previousUmask);
+    }
+
+    const privateFile = inTmp("private.txt");
+    fs.writeFileSync(privateFile, "before\n");
+    fs.chmodSync(privateFile, 0o600);
+    const writeFileSync = fs.writeFileSync;
+    const savedUmask = process.umask(0);
+    let writingMode;
+    try {
+        fs.writeFileSync = (file, ...args) => {
+            if (typeof file === "number") writingMode = fs.fstatSync(file).mode & 0o777;
+            return writeFileSync(file, ...args);
+        };
+        const result = await h.tools.edit.execute({
+            path: privateFile, encoding: "us-ascii", oldString: "before", newString: "after",
+        }, context);
+        ok("edit keeps private permissions during and after the write",
+            fields(result).replacements === "1" && writingMode === 0o600 &&
+            (fs.statSync(privateFile).mode & 0o777) === 0o600);
+    } finally {
+        fs.writeFileSync = writeFileSync;
+        process.umask(savedUmask);
+    }
+}
+
 const newFile = path.join(actualDir, "nested", "new.pas");
 const newWrite = await h.tools.write.execute({
     path: path.join(linkedDir, "nested", "new.pas"), encoding: "us-ascii", text: "unit New;\n",

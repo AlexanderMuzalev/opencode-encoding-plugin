@@ -355,7 +355,8 @@ export default Plugin.define({
                     const data = file.data;
                     const kind = classifyBytes(data);
                     const { encoding: bomEncoding, body } = splitBOM(data);
-                    if (bomEncoding && !bomMatches(bomEncoding, enc.label) && input.force !== true) {
+                    const matchingBom = bomMatches(bomEncoding, enc.label);
+                    if (bomEncoding && !matchingBom && input.force !== true) {
                         return reply({
                             error: "bom-conflict",
                             path: abs,
@@ -372,7 +373,7 @@ export default Plugin.define({
                             hint: "pass force=true to decode these bytes as the stated encoding",
                         });
                     }
-                    const decoded = decodeStrict(body, enc.label);
+                    const decoded = decodeStrict(matchingBom ? body : data, enc.label);
                     if (decoded.error) return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
                     const lines = splitLines(decoded.text);
                     const start = Math.max(1, Math.floor(input.offset ?? 1));

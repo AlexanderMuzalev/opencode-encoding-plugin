@@ -233,6 +233,14 @@ const rdBom = await h.tools.read.execute({ path: bomFile, encoding: "utf-8" }, c
 ok("read reports bom=utf-8", fields(rdBom).bom === "utf-8");
 ok("read strips the BOM from text", !textOf(rdBom).startsWith("\ufeff"), JSON.stringify(textOf(rdBom)));
 
+const latin1File = inTmp("latin1-bom-prefix.txt");
+const latin1Text = "\u00ef\u00bb\u00bfunit Bom;";
+const latin1Write = await h.tools.write.execute({ path: latin1File, encoding: "iso-8859-1", text: latin1Text }, context);
+const latin1Read = await h.tools.read.execute({ path: latin1File, encoding: "iso-8859-1", force: true }, context);
+ok("forced Latin-1 read preserves bytes that look like a UTF-8 BOM",
+    fields(latin1Write).roundtrip === "ok" && textOf(latin1Read) === latin1Text,
+    JSON.stringify({ write: fields(latin1Write).roundtrip, text: textOf(latin1Read) }));
+
 const wrBom = await h.tools.write.execute({ path: bomFile, encoding: "utf-8", text: textOf(rdBom), newline: "crlf" }, context);
 ok("write preserves the BOM by default", fields(wrBom).bom === "utf-8", JSON.stringify(fields(wrBom)));
 ok("BOM bytes are still on disk", fs.readFileSync(bomFile).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])));

@@ -168,16 +168,19 @@ function encodingError(enc, raw) {
     });
 }
 
-// Shared by write and edit: permission, path/label resolution, conflict and BOM
-// guards. `required` makes a missing file an error (edit), `bomChoice` lets
-// write override the BOM while edit always keeps it.
-async function prepareEdit(ctx, context, input, { required, bomChoice }) {
+async function authorizeEdit(ctx, context, input) {
     const target = resolveTarget(ctx, input.path);
     if (target.failure) return target;
     const { abs } = target;
     const enc = resolveEncoding(input.encoding);
     if (enc.error) return { failure: encodingError(enc, input.encoding) };
     await assertAccess(ctx, context, "edit", target);
+    return { abs, enc };
+}
+
+// Keep preparation and writing synchronous after authorization so overlapping
+// edits in this process cannot read the same file version before either writes.
+function prepareEdit(abs, enc, input, { required, bomChoice }) {
     const existing = readBytes(abs, required);
     if (existing.failure) return { failure: existing.failure };
     const data = existing.data;
@@ -214,7 +217,7 @@ async function prepareEdit(ctx, context, input, { required, bomChoice }) {
             }),
         };
     }
-    return { abs, enc, data, kind, currentNewlines, bomEncoding };
+    return { data, currentNewlines, bomEncoding };
 }
 
 // Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
@@ -427,12 +430,14 @@ export default Plugin.define({
                 },
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const prep = await prepareEdit(ctx, context, input, {
+                    const { abs, enc, failure } = await authorizeEdit(ctx, context, input);
+                    if (failure) return failure;
+                    const prep = prepareEdit(abs, enc, input, {
                         required: false,
                         bomChoice: input.bom ?? "keep",
                     });
                     if (prep.failure) return prep.failure;
-                    const { abs, enc, currentNewlines, bomEncoding } = prep;
+                    const { currentNewlines, bomEncoding } = prep;
                     let style = input.newline ?? "keep";
                     if (style === "keep") {
                         if (currentNewlines === "none") style = "lf";
@@ -487,12 +492,14 @@ export default Plugin.define({
                 },
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const prep = await prepareEdit(ctx, context, input, {
+                    const { abs, enc, failure } = await authorizeEdit(ctx, context, input);
+                    if (failure) return failure;
+                    const prep = prepareEdit(abs, enc, input, {
                         required: true,
                         bomChoice: "keep",
                     });
                     if (prep.failure) return prep.failure;
-                    const { abs, enc, data, currentNewlines, bomEncoding } = prep;
+                    const { data, currentNewlines, bomEncoding } = prep;
                     const { body } = splitBOM(data);
                     const decoded = decodeStrict(body, enc.label);
                     if (decoded.error) {

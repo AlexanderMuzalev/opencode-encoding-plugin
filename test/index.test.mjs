@@ -424,6 +424,18 @@ const edU16 = await h.tools.edit.execute({ path: u16EditFile, encoding: "utf-16l
 ok("utf-16 edit works", fields(edU16).replacements === "1", JSON.stringify(fields(edU16)));
 ok("utf-16 BOM and CRLF preserved", fs.readFileSync(u16EditFile).equals(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Yo\r\n", "utf16le")])));
 
+const parallelFile = inTmp("parallel-edit.txt");
+fs.writeFileSync(parallelFile, "\ufefffirst\r\nsecond\r\n");
+const parallelEdits = await Promise.all([
+    h.tools.edit.execute({ path: parallelFile, encoding: "utf-8", oldString: "first", newString: "FIRST" }, context),
+    h.tools.edit.execute({ path: parallelFile, encoding: "utf-8", oldString: "second", newString: "SECOND" }, context),
+]);
+const parallelBytes = fs.readFileSync(parallelFile);
+ok("parallel edits both succeed and preserve both changes on disk",
+    parallelEdits.every((result) => fields(result).replacements === "1") &&
+        parallelBytes.equals(Buffer.from("\ufeffFIRST\r\nSECOND\r\n")),
+    JSON.stringify({ results: parallelEdits.map(fields), text: parallelBytes.toString("utf8") }));
+
 const conflictFile = inTmp("conflict.pas");
 fs.writeFileSync(conflictFile, Buffer.from("\u041f\u0440\u0438\u0432\u0435\u0442", "utf-8"));
 const edConflict = await h.tools.edit.execute({ path: conflictFile, encoding: "windows-1251", oldString: "x", newString: "y" }, context);

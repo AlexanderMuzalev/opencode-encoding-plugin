@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { mock } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -162,6 +163,18 @@ const missing = await h.tools.read.execute({ path: inTmp("nope.pas"), encoding: 
 ok("missing file -> missing-file", fields(missing).error === "missing-file");
 const asDir = await h.tools.detect.execute({ path: tmp }, context);
 ok("directory -> missing-file", fields(asDir).error === "missing-file");
+// Simulate the file type without opening an actual special file.
+mock.method(fs, "statSync", () => ({ isDirectory: () => false, isFile: () => false, size: 0 }));
+const readMock = mock.method(fs, "readFileSync", () => Buffer.alloc(0));
+try {
+    const special = fields(await h.tools.detect.execute({ path: target }, context));
+    ok("special file is rejected before reading",
+        special.error === "not-regular-file" && special.path === target &&
+        Boolean(special.hint) && readMock.mock.callCount() === 0,
+        JSON.stringify(special));
+} finally {
+    mock.restoreAll();
+}
 const badEnc = await h.tools.read.execute({ path: target, encoding: "koi8-fake" }, context);
 ok("unknown encoding -> unknown-encoding", fields(badEnc).error === "unknown-encoding");
 

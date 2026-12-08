@@ -103,6 +103,11 @@ function readBytes(abs, required) {
             ? { failure: reply({ error: "missing-file", path: abs }) }
             : { data: null };
     }
+    if (!st.isFile()) {
+        return {
+            failure: reply({ error: "not-regular-file", path: abs, hint: "only regular files can be read" }),
+        };
+    }
     if (st.size > MAX_FILE_BYTES) {
         return { failure: reply({ error: "file-too-large", path: abs, limit: MAX_FILE_BYTES }) };
     }

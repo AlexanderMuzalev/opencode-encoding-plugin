@@ -533,8 +533,8 @@ export default Plugin.define({
                 name: "fix_newlines",
                 description:
                     "Convert a file's line endings in place at byte level (encoding bytes untouched, no encoding " +
-                    "argument). Refuses UTF-16, NUL-containing and binary-looking files. Only on an explicit " +
-                    "user request; idempotent.",
+                    "argument). Refuses NUL-containing and binary-looking files, and changes that could " +
+                    "corrupt UTF-16. Only on an explicit user request; idempotent.",
                 input: {
                     type: "object",
                     properties: { path: { type: "string" }, to: { type: "string", enum: ["crlf", "lf", "cr"] } },
@@ -551,9 +551,7 @@ export default Plugin.define({
                     if (file.failure) return file.failure;
                     const data = file.data;
                     const bom = bomInfo(data);
-                    if ((bom && bom.encoding.startsWith("utf-16")) ||
-                        classifyBytes(data) === "utf-16" ||
-                        looksLikeBinary(data)) {
+                    if ((bom && bom.encoding.startsWith("utf-16")) || looksLikeBinary(data)) {
                         return reply({
                             error: "unsafe-encoding",
                             path: abs,
@@ -563,6 +561,15 @@ export default Plugin.define({
                     const before = newlineStyle(data);
                     const fixed = fixNewlineBytes(data, input.to);
                     if (fixed.equals(data)) return reply({ path: abs, newlines: before, changed: "no" });
+                    // A CR or LF byte can be part of a UTF-16 character even without NULs.
+                    if (!bom && data.length % 2 === 0 &&
+                        (!decodeStrict(data, "utf-16le").error || !decodeStrict(data, "utf-16be").error)) {
+                        return reply({
+                            error: "unsafe-encoding",
+                            path: abs,
+                            hint: "file could be UTF-16; normalize via encoding_read/encoding_write with a named encoding",
+                        });
+                    }
                     try {
                         atomicWrite(abs, fixed);
                     } catch (e) {

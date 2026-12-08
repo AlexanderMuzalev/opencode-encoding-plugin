@@ -45,6 +45,11 @@ BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
 the default). `write` refuses to silently collapse mixed newline styles and
 aborts without writing if the encode/decode round-trip does not match.
 
+`fix_newlines` refuses to rewrite a file without a BOM if its bytes can be
+decoded as UTF-16LE or UTF-16BE. This can include ASCII and other text with an
+even byte count. To normalize a refused file, use `encoding_read` and
+`encoding_write` with its known encoding and the desired newline style.
+
 ## Install
 
 This plugin is used straight from a local directory — no publish step or

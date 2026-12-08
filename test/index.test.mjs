@@ -259,6 +259,19 @@ const fxU16 = await h.tools.fix_newlines.execute({ path: u16NoBom, to: "crlf" },
 ok("bom-less utf16 without NUL refused", fields(fxU16).error === "unsafe-encoding", JSON.stringify(fields(fxU16)));
 ok("refused utf16 file is unchanged", fs.readFileSync(u16NoBom).equals(u16Raw));
 
+for (const [kind, bytes] of [
+    ["ASCII or UTF-16", Buffer.from("A\nBC", "ascii")],
+    ["UTF-16LE only", Buffer.from([0x0a, 0x41, 0xd8, 0x41])],
+    ["UTF-16BE only", Buffer.from([0x41, 0x0a, 0x41, 0xd8])],
+]) {
+    const ambiguous = inTmp("ambiguous.txt");
+    fs.writeFileSync(ambiguous, bytes);
+    const fxAmbiguous = await h.tools.fix_newlines.execute({ path: ambiguous, to: "crlf" }, context);
+    ok(`ambiguous ${kind} refused without writing`,
+        fields(fxAmbiguous).error === "unsafe-encoding" && fs.readFileSync(ambiguous).equals(bytes),
+        JSON.stringify(fields(fxAmbiguous)));
+}
+
 const u16BomFile = inTmp("u16-bom.bin");
 const u16BomBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Hi\r\n", "utf16le")]);
 fs.writeFileSync(u16BomFile, u16BomBytes);
@@ -276,6 +289,13 @@ fs.writeFileSync(utf8TextFile, Buffer.from("unit A;\r\n// \u041f\u0440\u0438\u04
 const fxUtf8 = await h.tools.fix_newlines.execute({ path: utf8TextFile, to: "crlf" }, context);
 ok("non-ascii UTF-8 text still fixable", fields(fxUtf8).changed === "yes", JSON.stringify(fields(fxUtf8)));
 ok("UTF-8 bytes survive the fix", fs.readFileSync(utf8TextFile).includes(Buffer.from("\u041f\u0440\u0438\u0432\u0435\u0442", "utf-8")));
+
+const cpFixFile = inTmp("cp-fix.pas");
+fs.writeFileSync(cpFixFile, Buffer.from([0x41, 0x0a, 0xd8, 0xd8]));
+const fxCp = await h.tools.fix_newlines.execute({ path: cpFixFile, to: "crlf" }, context);
+ok("even-length CP1251 still fixable when neither UTF-16 order is valid",
+    fields(fxCp).changed === "yes" && fs.readFileSync(cpFixFile).equals(Buffer.from([0x41, 0x0d, 0x0a, 0xd8, 0xd8])),
+    JSON.stringify(fields(fxCp)));
 
 const bomFixFile = inTmp("bomfix.txt");
 fs.writeFileSync(bomFixFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("\u043f\u0440\u0438\u0432\u0435\u0442\n\u043c\u0438\u0440\n", "utf-8")]));

@@ -18,8 +18,9 @@ All tools live in the `encoding` Code Mode namespace.
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
 `write`, `edit` and `fix_newlines` assert the `edit` permission; `read` and
-`detect` assert `read`. Paths outside the active Location also assert
-`external_directory`.
+`detect` assert `read`. Permission checks use the resolved file path after
+following symbolic links. If that path is outside the active Location,
+the tool also asserts `external_directory`.
 
 For a focused change, prefer `encoding_edit` over `read` → `write`: it replaces
 one exact string on the **raw decoded text** with no LF normalization, so the

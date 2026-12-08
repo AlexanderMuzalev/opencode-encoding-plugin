@@ -46,12 +46,27 @@ function locationDir(ctx) {
     return ctx.location?.directory ?? process.cwd();
 }
 
+function canonicalPath(abs) {
+    try {
+        return fs.realpathSync.native(abs);
+    } catch (e) {
+        const dir = path.dirname(abs);
+        // A new file can have missing ancestors. Do not fall back on broken links.
+        if (e.code !== "ENOENT" || dir === abs || fs.lstatSync(abs, { throwIfNoEntry: false })) throw e;
+        return path.join(canonicalPath(dir), path.basename(abs));
+    }
+}
+
 function resolveTarget(ctx, p) {
-    // Built-in tools resolve relative paths against the active Location. Do the
-    // same, then normalize so permission rules match a canonical absolute path.
-    if (typeof p !== "string" || p.trim() === "") return null;
+    if (typeof p !== "string" || p.trim() === "") return { failure: reply({ error: "invalid-path" }) };
+    const dir = locationDir(ctx);
     const raw = p.trim();
-    return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(locationDir(ctx), raw);
+    const requested = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(dir, raw);
+    try {
+        return { abs: canonicalPath(requested), dir: canonicalPath(dir) };
+    } catch (e) {
+        return { failure: reply({ error: "io-error", path: requested, code: e.code ?? "unknown" }) };
+    }
 }
 
 function isOutside(dir, abs) {
@@ -59,10 +74,10 @@ function isOutside(dir, abs) {
     return rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
 }
 
-async function assertAccess(ctx, context, action, abs) {
+async function assertAccess(ctx, context, action, { abs, dir }) {
     const source = { type: "tool", messageID: context.messageID, id: context.id };
     const base = { sessionID: context.sessionID, agent: context.agent, source };
-    if (isOutside(locationDir(ctx), abs)) {
+    if (isOutside(dir, abs)) {
         await ctx.permission.assert({
             ...base,
             action: "external_directory",
@@ -98,13 +113,9 @@ function readBytes(abs, required) {
     }
 }
 
-function atomicWrite(abs, bytes) {
-    // Follow symlinks so a link is updated, not replaced by a regular file,
-    // then swap a temp file into place so a failed write never truncates the
-    // original. Callers wrap this in their own error handling.
-    const target = statOrNull(abs) ? (() => {
-        try { return fs.realpathSync(abs); } catch { return abs; }
-    })() : abs;
+function atomicWrite(target, bytes) {
+    // Swap a temp file into the authorized path so a failed write never
+    // truncates the original. Callers wrap this in their own error handling.
     const dir = path.dirname(target);
     fs.mkdirSync(dir, { recursive: true });
     const nonce = Math.random().toString(36).slice(2);
@@ -148,11 +159,12 @@ function encodingError(enc, raw) {
 // guards. `required` makes a missing file an error (edit), `bomChoice` lets
 // write override the BOM while edit always keeps it.
 async function prepareEdit(ctx, context, input, { required, bomChoice }) {
-    const abs = resolveTarget(ctx, input.path);
-    if (abs === null) return { failure: reply({ error: "invalid-path" }) };
+    const target = resolveTarget(ctx, input.path);
+    if (target.failure) return target;
+    const { abs } = target;
     const enc = resolveEncoding(input.encoding);
     if (enc.error) return { failure: encodingError(enc, input.encoding) };
-    await assertAccess(ctx, context, "edit", abs);
+    await assertAccess(ctx, context, "edit", target);
     const existing = readBytes(abs, required);
     if (existing.failure) return { failure: existing.failure };
     const data = existing.data;
@@ -275,9 +287,10 @@ export default Plugin.define({
                 input: pathSchema,
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const abs = resolveTarget(ctx, input.path);
-                    if (abs === null) return reply({ error: "invalid-path" });
-                    await assertAccess(ctx, context, "read", abs);
+                    const target = resolveTarget(ctx, input.path);
+                    if (target.failure) return target.failure;
+                    const { abs } = target;
+                    await assertAccess(ctx, context, "read", target);
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
@@ -318,11 +331,12 @@ export default Plugin.define({
                 },
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const abs = resolveTarget(ctx, input.path);
-                    if (abs === null) return reply({ error: "invalid-path" });
+                    const target = resolveTarget(ctx, input.path);
+                    if (target.failure) return target.failure;
+                    const { abs } = target;
                     const enc = resolveEncoding(input.encoding);
                     if (enc.error) return encodingError(enc, input.encoding);
-                    await assertAccess(ctx, context, "read", abs);
+                    await assertAccess(ctx, context, "read", target);
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
@@ -524,9 +538,10 @@ export default Plugin.define({
                 },
                 options: { namespace: "encoding", codemode: true },
                 execute: async (input, context) => {
-                    const abs = resolveTarget(ctx, input.path);
-                    if (abs === null) return reply({ error: "invalid-path" });
-                    await assertAccess(ctx, context, "edit", abs);
+                    const target = resolveTarget(ctx, input.path);
+                    if (target.failure) return target.failure;
+                    const { abs } = target;
+                    await assertAccess(ctx, context, "edit", target);
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;

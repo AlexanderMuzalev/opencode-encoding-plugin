@@ -1,6 +1,6 @@
 // Exercises the index.js tool layer with a mock OpenCode plugin context.
-// index.js imports @opencode/plugin, which is not installed in this checkout,
-// so the source is loaded with that one import rewritten to ./stub.mjs.
+// The source is loaded with its @opencode/plugin import rewritten to ./stub.mjs.
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -69,7 +69,7 @@ async function setup(directory) {
     return h;
 }
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "encoding-test-"));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "encoding-test-")));
 const inTmp = (name) => path.join(tmp, name);
 
 // 1. registration
@@ -89,6 +89,17 @@ const rel = await h.tools.detect.execute({ path: "plain.pas" }, context);
 ok("relative path resolved to Location", fields(rel).path === target);
 ok("relative path asserts the resolved path", h.assertions.some((a) => a.resources[0] === target));
 
+// Resolve an ordinary in-project directory link before asserting permission.
+const actualDir = fs.mkdtempSync(inTmp("actual-"));
+const linkedDir = inTmp("linked");
+fs.symlinkSync(actualDir, linkedDir, "junction");
+const linkedFile = path.join(actualDir, "example.pas");
+fs.writeFileSync(linkedFile, "unit Example;\n");
+await h.tools.detect.execute({ path: path.join(linkedDir, "example.pas") }, context);
+const linkedAssertion = h.assertions.at(-1);
+ok("detect asserts read on the file behind a local link",
+    linkedAssertion.action === "read" && linkedAssertion.resources[0] === linkedFile);
+
 // 4. read asserts read; write and fix_newlines assert edit
 const rd = await h.tools.read.execute({ path: target, encoding: "windows-1251" }, context);
 ok("read asserts read", h.assertions.filter((a) => a.action === "read").length >= 3);
@@ -98,6 +109,15 @@ const wr = await h.tools.write.execute({ path: inTmp("out.pas"), encoding: "wind
 ok("write asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === inTmp("out.pas")));
 ok("edit approval can be saved", h.assertions.some((a) => a.action === "edit" && a.save[0] === inTmp("out.pas")));
 ok("write succeeded", fields(wr).roundtrip === "ok", JSON.stringify(fields(wr)));
+
+const newFile = path.join(actualDir, "nested", "new.pas");
+const newWrite = await h.tools.write.execute({
+    path: path.join(linkedDir, "nested", "new.pas"), encoding: "us-ascii", text: "unit New;\n",
+}, context);
+ok("write creates a new file under the resolved directory",
+    fields(newWrite).roundtrip === "ok" && fs.readFileSync(newFile, "ascii") === "unit New;\n");
+ok("write asserts edit on the resolved new path",
+    h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === newFile);
 
 // Repeated writes exercise the atomic replace; Windows can transiently EPERM.
 const stressFile = inTmp("stress.pas");
@@ -113,11 +133,29 @@ ok("fix_newlines asserts edit", h.assertions.some((a) => a.action === "edit" && 
 ok("fix_newlines changed the file", fields(fx).changed === "yes");
 
 // 5. paths outside the Location also assert external_directory
-const outside = path.join(os.tmpdir(), "encoding-outside-test.pas");
+const outside = `${tmp}-outside.pas`;
 fs.writeFileSync(outside, Buffer.from("unit Out;\n", "ascii"));
 await h.tools.detect.execute({ path: outside }, context);
 ok("outside path asserts external_directory", h.assertions.some((a) => a.action === "external_directory" && a.resources[0] === outside));
 fs.unlinkSync(outside);
+
+// Stop at the permission boundary. This target does not exist and no I/O is authorized.
+const separateProject = fs.mkdtempSync(inTmp("project-"));
+fs.symlinkSync(actualDir, path.join(separateProject, "linked"), "junction");
+const blocked = await setup(separateProject);
+const denied = new Error("permission denied by test");
+blocked.ctx.permission.assert = async (request) => {
+    blocked.assertions.push(request);
+    throw denied;
+};
+const blockedFile = path.join(actualDir, "blocked.pas");
+await assert.rejects(blocked.tools.write.execute({
+    path: path.join("linked", "blocked.pas"), encoding: "us-ascii", text: "unit Blocked;\n",
+}, context), (error) => error === denied);
+const [externalAssertion] = blocked.assertions;
+ok("external_directory checks the resolved path before edit",
+    blocked.assertions.length === 1 && externalAssertion.action === "external_directory"
+    && externalAssertion.resources[0] === blockedFile && !fs.existsSync(blockedFile));
 
 // 6. fs failures are reported, not thrown
 const missing = await h.tools.read.execute({ path: inTmp("nope.pas"), encoding: "windows-1251" }, context);

@@ -93,6 +93,13 @@ Verify with `opencode plugin list`, or call `encoding_detect` on a file.
 
 ## Test
 
+Run the test suite from the repository root with the Bun runtime bundled with
+OpenCode. The suite passes on Linux with OpenCode 2.2.1 (Bun 1.4.4).
+
 ```sh
-npm test
+BUN_BE_BUN=1 "/path/to/opencode" --bun run test
 ```
+
+Replace `/path/to/opencode` with the path to the native OpenCode executable.
+`npm test` on Node.js 22.16.0 fails the Windows-1252 and Windows-1253 checks
+because its decoder behaves differently.

@@ -205,17 +205,15 @@ export function decodeStrict(b, label) {
     // UTF-8 stream (EF BF BD) is therefore accepted. ignoreBOM keeps BOM
     // handling explicit in splitBOM() instead of silently stripping it here.
     if (label === "iso-8859-1") {
-        let text = "";
-        for (let i = 0; i < b.length; i++) text += String.fromCharCode(b[i]);
-        return { text };
+        const buf = Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+        return { text: buf.toString("latin1") };
     }
     if (label === "us-ascii") {
-        let text = "";
         for (let i = 0; i < b.length; i++) {
             if (b[i] >= 0x80) return { error: "decode-failed", position: String(i) };
-            text += String.fromCharCode(b[i]);
         }
-        return { text };
+        const buf = Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+        return { text: buf.toString("latin1") };
     }
     try {
         const text = new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(b);

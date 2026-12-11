@@ -9,6 +9,23 @@ legacy files or strip BOMs. These tools keep the file's bytes in the declared
 encoding, never guess encodings, and verify round-trip fidelity before writing
 atomically.
 
+## Why this plugin?
+
+- **Explicit-only, zero guessing** — never relies on statistical charset
+  detection that can misclassify short files or confuse single-byte code pages
+  (`windows-1251` vs `koi8-r` vs `iso-8859-5`, `windows-1252` vs `iso-8859-1`).
+- **Byte-faithful edits** — `encoding_edit` verifies both encode/decode
+  round-trip and original-byte fidelity before touching disk, preserving BOMs,
+  CRLF, and even mixed newlines outside the replaced region.
+- **Hardened atomic writes** — writes via temp file + rename (with Windows
+  `EPERM`/`EACCES` retry), preserves POSIX file permissions without widening
+  during write, and prevents concurrent lost updates.
+- **Native OpenCode permissions** — resolves symlinks first and enforces
+  OpenCode's built-in `read`, `edit`, and `external_directory` permission
+  checks on the canonical path.
+- **Zero runtime dependencies** — uses only built-in runtime APIs (`node:fs`,
+  `node:path`, WHATWG `TextDecoder`) alongside `@opencode/plugin`.
+
 ## Tools
 
 All tools live in the `encoding` Code Mode namespace.

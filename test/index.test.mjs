@@ -71,6 +71,9 @@ async function setup(directory) {
 }
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "encoding-test-")));
+process.on("exit", () => {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+});
 const inTmp = (name) => path.join(tmp, name);
 
 // 1. registration

@@ -1,7 +1,7 @@
 // encoding plugin: registers encoding_detect / encoding_read / encoding_write /
-// encoding_fix_newlines in the OpenCode server. Safe handling of source files
-// whose bytes must stay in an explicitly named non-UTF-8 encoding (CP1251 etc.):
-// the built-in read/write/edit tools always re-encode through UTF-8.
+// encoding_edit / encoding_fix_newlines in the OpenCode server. Safe handling of
+// source files whose bytes must stay in an explicitly named non-UTF-8 encoding
+// (CP1251 etc.): the built-in read/write/edit tools always re-encode through UTF-8.
 //
 // Every tool asserts the matching permission against a canonical absolute path:
 // readers assert "read", writers assert "edit", and paths outside the active

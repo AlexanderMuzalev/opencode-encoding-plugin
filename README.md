@@ -1,8 +1,13 @@
 # opencode-encoding-plugin
 
-OpenCode tools for source files whose bytes must stay in an explicitly named
-non-UTF-8 encoding (CP1251 `.pas`/`.dfm`/`.lpi`/`.dpr`, KOI8-R, etc.). The
-built-in `read`/`write`/`edit` tools re-encode through UTF-8; these tools do not.
+OpenCode plugin for reading, editing, and writing source files whose bytes must
+stay in an explicitly named non-UTF-8 encoding (CP1251 `.pas`/`.dfm`/`.lpi`/`.dpr`,
+KOI8-R, Windows-1252, ISO-8859-*, UTF-16LE/BE, etc.).
+
+OpenCode's built-in `read`/`write`/`edit` tools assume UTF-8 and can corrupt
+legacy files or strip BOMs. These tools keep the file's bytes in the declared
+encoding, never guess encodings, and verify round-trip fidelity before writing
+atomically.
 
 ## Tools
 
@@ -10,36 +15,48 @@ All tools live in the `encoding` Code Mode namespace.
 
 | Tool | Purpose |
 | --- | --- |
-| `encoding_detect` | Report byte class, BOM, newline style, size. Never guesses the encoding. |
+| `encoding_detect` | Report byte class, BOM, newline style, and size. Never guesses the encoding. |
 | `encoding_read` | Decode a file with the explicitly named encoding; returns LF-normalized text with a line window. |
 | `encoding_edit` | Replace one exact string while preserving every other byte (BOM, CRLF, mixed newlines). |
 | `encoding_write` | Encode text with the explicitly named encoding and overwrite the file atomically. |
 | `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
-`write`, `edit` and `fix_newlines` assert the `edit` permission; `read` and
+`write`, `edit`, and `fix_newlines` assert the `edit` permission; `read` and
 `detect` assert `read`. Permission checks use the resolved file path after
 following symbolic links. If that path is outside the active Location,
 the tool also asserts `external_directory`.
 
-For a focused change, prefer `encoding_edit` over `read` → `write`: it replaces
+For a focused change, prefer `encoding_edit` over `read` -> `write`: it replaces
 one exact string on the **raw decoded text** with no LF normalization, so the
-BOM, CRLF and even mixed newlines survive byte-for-byte outside the replaced
+BOM, CRLF, and even mixed newlines survive byte-for-byte outside the replaced
 region. `oldString`/`newString` are written with LF and converted to the file's
 uniform newline style (`newline: "auto"`, the default); files with mixed
 newlines require exact matches (`newline: "exact"`). One match is required
 unless `replaceAll: true`. A `byte-fidelity` check aborts the edit if decoding
 and re-encoding the original bytes would not be byte-identical.
 
-## Encoding labels
+## Encoding labels & support
 
-Use an explicit label. WHATWG canonical labels are used, with two additions:
+Use an explicit label. WHATWG canonical labels are used, with three rules:
 
 - `latin1` / `iso-8859-1` mean true ISO-8859-1 (byte `0x80` is U+0080), not
   WHATWG's `windows-1252` substitution.
 - `us-ascii` / `ascii` mean strict 7-bit ASCII.
-- `utf-16` / `unicode` are rejected as ambiguous; use `utf-16le` or `utf-16be`
-  (a BOM, when present, must match).
+- `utf-16` / `unicode` / `ucs-2` are rejected as ambiguous; use `utf-16le` or
+  `utf-16be` (a BOM, when present, must match).
+
+Supported encodings:
+
+- **Reading (`encoding_read`)**: all WHATWG encodings supported by the runtime's
+  `TextDecoder`, plus strict `iso-8859-1` and `us-ascii`.
+- **Writing & editing (`encoding_write`, `encoding_edit`)**: `utf-8`,
+  `utf-16le`, `utf-16be`, `iso-8859-1`, `us-ascii`, and all 29 WHATWG
+  single-byte code pages (`windows-1250`–`windows-1258`, `windows-874`,
+  `koi8-r`, `koi8-u`, `ibm866`, `iso-8859-2`–`iso-8859-16`, `macintosh`,
+  `x-mac-cyrillic`, `x-user-defined`). Multi-byte legacy encodings (such as
+  `shift_jis`, `gbk`, `big5`, `euc-jp`) are intentionally refused for writing
+  (`not-supported`).
 
 BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
 the default). `write` refuses to silently collapse mixed newline styles and
@@ -52,13 +69,26 @@ even byte count. To normalize a refused file, use `encoding_read` and
 
 ## Install
 
-This plugin is used straight from a local directory — no publish step or
-installer is needed. OpenCode loads local plugin directories directly, and
-config changes reload live.
+### 1. From GitHub
 
-### 1. Zero-config local discovery (simplest)
+Install via the OpenCode CLI:
 
-Drop (or symlink) this directory into a discovered plugins folder:
+```sh
+opencode plugin add github:AlexanderMuzalev/opencode-encoding-plugin
+```
+
+Or reference it directly in `opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["github:AlexanderMuzalev/opencode-encoding-plugin"]
+}
+```
+
+### 2. Zero-config local discovery
+
+Drop (or symlink) a local checkout into a discovered plugins folder:
 
 ```text
 .opencode/plugins/encoding/     # project-local
@@ -66,10 +96,10 @@ Drop (or symlink) this directory into a discovered plugins folder:
 ```
 
 OpenCode auto-loads immediate plugin package directories there — no config
-entry at all. A `plugins/` directory beside a project-root `opencode.jsonc`
-is **not** auto-discovered; use option 2 for that layout.
+entry is needed. A `plugins/` directory beside a project-root `opencode.jsonc`
+is **not** auto-discovered; use option 3 for that layout.
 
-### 2. Local directory via config
+### 3. Local directory via config
 
 Add one entry to `opencode.jsonc`. Relative paths resolve **from the config
 file that contains them**:
@@ -81,7 +111,7 @@ file that contains them**:
 }
 ```
 
-`plugins` arrays from global, project and `.opencode/` configs merge rather
+`plugins` arrays from global, project, and `.opencode/` configs merge rather
 than replace each other, so this does not wipe unrelated settings. No restart
 is needed; use `/reload` to force a full reload.
 
@@ -91,20 +121,91 @@ Notes:
 - Put the entry in the global config if you want the plugin available in every
   project and Desktop window.
 - Changes to unwatched local dependencies may need `opencode service restart`.
-- Do not hand-edit config from a script: JSONC comments, `$schema` and
+- Do not hand-edit config from a script: JSONC comments, `$schema`, and
   unrelated settings are easy to clobber.
 
 Verify with `opencode plugin list`, or call `encoding_detect` on a file.
 
+## Instructing OpenCode to use this plugin
+
+Installing the plugin registers the `encoding_*` tools, but OpenCode will still
+use its built-in `read`/`edit`/`write` tools unless you tell the agent which
+files require a specific encoding.
+
+### Project-level `AGENTS.md` (recommended)
+
+Add a section like this to your repository's `AGENTS.md` (adjust the extensions
+and encoding label for your codebase — this example targets Delphi/Lazarus
+Pascal sources in CP1251):
+
+```markdown
+## File encodings
+
+Pascal source files (`*.pas`, `*.dfm`, `*.lpi`, `*.dpr`) in this repository are
+encoded in `windows-1251` (CP1251) with CRLF line endings.
+
+- **Never** use the built-in `read`, `edit`, or `write` tools on `*.pas`,
+  `*.dfm`, `*.lpi`, or `*.dpr` files — they re-encode through UTF-8 and corrupt
+  non-ASCII text.
+- Use `encoding_read` with `encoding: "windows-1251"` to inspect them.
+- Prefer `encoding_edit` with `encoding: "windows-1251"` for targeted changes
+  so BOMs, CRLF, and untouched bytes are preserved verbatim.
+- Use `encoding_write` with `encoding: "windows-1251"` only when creating a new
+  file or rewriting an entire file.
+- If a file's encoding is unknown or `encoding_detect` reports an unexpected
+  byte class or BOM, stop and ask the user — never guess an encoding.
+- Do not call `encoding_fix_newlines` unless the user explicitly asks to
+  normalize line endings.
+```
+
+### Agent system prompt / `opencode.jsonc`
+
+If you want to enforce the rule inside a dedicated agent prompt (or globally in
+your OpenCode config), add an instruction block to your agent's system prompt
+file (for example `.opencode/agents/pascal.md`) or reference an instructions
+file in `opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["./encoding-rules.md"]
+}
+```
+
+Or in a custom agent system prompt:
+
+```markdown
+When working with legacy non-UTF-8 files (such as `.pas`, `.dfm`, `.lpi`,
+`.dpr` in `windows-1251`):
+1. Check unfamiliar files with `encoding_detect` first.
+2. Always use `encoding_read`, `encoding_edit`, and `encoding_write` with the
+   explicitly declared encoding instead of the built-in `read`/`edit`/`write`
+   tools.
+3. Prefer `encoding_edit` over `encoding_write` for localized edits.
+4. Never guess a file's encoding or pass `force: true` without explicit user
+   confirmation.
+```
+
 ## Test
 
-Run the test suite from the repository root with the Bun runtime bundled with
-OpenCode. The suite passes on Linux with OpenCode 2.2.1 (Bun 1.4.4).
+Run the test suite from the repository root with Bun (including the Bun runtime
+bundled with OpenCode):
 
 ```sh
+# With standalone Bun:
+bun --bun run test
+
+# Or with the Bun runtime bundled in OpenCode:
 BUN_BE_BUN=1 "/path/to/opencode" --bun run test
 ```
 
 Replace `/path/to/opencode` with the path to the native OpenCode executable.
-`npm test` on Node.js 22.16.0 fails the Windows-1252 and Windows-1253 checks
-because its decoder behaves differently.
+The suite also passes with `npm test` on recent Node.js versions (e.g. Node 26),
+while older Node.js builds such as 22.16.0 fail the Windows-1252 and
+Windows-1253 checks due to ICU decoder differences.
+
+## Authorship & License
+
+All code in this repository was AI-generated.
+
+Released under the [BSD Zero Clause License (`0BSD`)](LICENSE).

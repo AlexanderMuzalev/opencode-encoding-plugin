@@ -9,7 +9,21 @@
   "files": [
     "index.js",
     "core.js",
-    "README.md"
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "encoding",
+    "cp1251",
+    "windows-1251",
+    "windows-1252",
+    "koi8-r",
+    "iso-8859-1",
+    "utf-16",
+    "non-utf8",
+    "legacy-encoding"
   ],
   "scripts": {
     "test": "node test/core.test.mjs && node test/index.test.mjs"
@@ -17,5 +31,5 @@
   "dependencies": {
     "@opencode/plugin": "latest"
   },
-  "license": "MIT"
+  "license": "0BSD"
 }

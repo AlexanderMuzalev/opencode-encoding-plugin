@@ -1,7 +1,7 @@
 // encoding core: pure byte/text helpers for the encoding_* tools.
-// Same semantics and error names as the retired source-encoding script:
-// unknown-encoding, encoding-conflict, decode-failed, unencodable,
-// unsafe-encoding, missing-file. An error result always means "not written".
+// Error codes include: unknown-encoding, ambiguous-encoding, encoding-conflict,
+// decode-failed, unencodable, unsafe-encoding, missing-file.
+// An error result always means "not written".
 
 // BOM detection is explicit: TextDecoder's default BOM stripping is what
 // silently destroyed BOM bytes on the old read path.

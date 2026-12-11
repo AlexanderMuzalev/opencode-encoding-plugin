@@ -115,18 +115,27 @@ export function normalizeNewlineText(text, style) {
 }
 
 export function fixNewlineBytes(b, to) {
-    const chunks = [];
+    const counts = newlineCounts(b);
+    const outLen = to === "crlf"
+        ? b.length + counts.lf + counts.cr
+        : b.length - counts.crlf;
+    const out = Buffer.allocUnsafe(outLen);
+    let n = 0;
     for (let i = 0; i < b.length; i++) {
-        if (b[i] === 0x0d) {
-            if (b[i + 1] === 0x0a) i++; // consume CRLF as one break
-            chunks.push(to === "crlf" ? "\r\n" : to === "cr" ? "\r" : "\n");
-        } else if (b[i] === 0x0a) {
-            chunks.push(to === "crlf" ? "\r\n" : to === "cr" ? "\r" : "\n");
+        const byte = b[i];
+        if (byte === 0x0d || byte === 0x0a) {
+            if (byte === 0x0d && b[i + 1] === 0x0a) i++; // consume CRLF as one break
+            if (to === "crlf") {
+                out[n++] = 0x0d;
+                out[n++] = 0x0a;
+            } else {
+                out[n++] = to === "cr" ? 0x0d : 0x0a;
+            }
         } else {
-            chunks.push(String.fromCharCode(b[i]));
+            out[n++] = byte;
         }
     }
-    return Buffer.from(chunks.join(""), "latin1");
+    return out;
 }
 
 export function resolveLabel(name) {

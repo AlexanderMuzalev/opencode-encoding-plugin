@@ -240,6 +240,18 @@ const latin1Read = await h.tools.read.execute({ path: latin1File, encoding: "iso
 ok("forced Latin-1 read preserves bytes that look like a UTF-8 BOM",
     fields(latin1Write).roundtrip === "ok" && textOf(latin1Read) === latin1Text,
     JSON.stringify({ write: fields(latin1Write).roundtrip, text: textOf(latin1Read) }));
+const latin1EditBlocked = await h.tools.edit.execute({
+    path: latin1File, encoding: "iso-8859-1", oldString: "Bom", newString: "Edit",
+}, context);
+ok("unforced Latin-1 edit rejects mismatched BOM prefix",
+    fields(latin1EditBlocked).error === "bom-conflict", JSON.stringify(fields(latin1EditBlocked)));
+const latin1EditForced = await h.tools.edit.execute({
+    path: latin1File, encoding: "iso-8859-1", oldString: "Bom", newString: "Edit", force: true,
+}, context);
+ok("forced Latin-1 edit preserves mismatched BOM bytes as data",
+    fields(latin1EditForced).replacements === "1" &&
+    fs.readFileSync(latin1File).equals(Buffer.from("\u00ef\u00bb\u00bfunit Edit;", "latin1")),
+    JSON.stringify(fields(latin1EditForced)));
 
 const wrBom = await h.tools.write.execute({ path: bomFile, encoding: "utf-8", text: textOf(rdBom), newline: "crlf" }, context);
 ok("write preserves the BOM by default", fields(wrBom).bom === "utf-8", JSON.stringify(fields(wrBom)));

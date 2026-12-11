@@ -180,32 +180,31 @@ async function authorizeEdit(ctx, context, input) {
 
 // Keep preparation and writing synchronous after authorization so overlapping
 // edits in this process cannot read the same file version before either writes.
-function prepareEdit(abs, enc, input, { required, bomChoice }) {
+function prepareEdit(abs, enc, input, { required, bomChoice, allowForcedRawBom = false }) {
     const existing = readBytes(abs, required);
     if (existing.failure) return { failure: existing.failure };
     const data = existing.data;
     const exists = data !== null;
     const kind = exists ? classifyBytes(data) : "missing";
-    let currentNewlines = exists ? newlineStyle(data) : "none";
-    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
-        const dec = decodeStrict(splitBOM(data).body, enc.label);
-        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
-    }
     const existingBom = exists ? bomInfo(data) : null;
     const chosen = bomChoice ?? "keep";
-    const bomEncoding = chosen === "keep"
+    let bomEncoding = chosen === "keep"
         ? (existingBom?.encoding ?? null)
         : (chosen === "none" ? null : chosen);
     if (bomEncoding && !bomMatches(bomEncoding, enc.label)) {
-        return {
-            failure: reply({
-                error: "bom-conflict",
-                path: abs,
-                bom: bomEncoding,
-                ...encodingFields(enc),
-                hint: "a BOM must match the named encoding; choose a matching encoding or drop the BOM",
-            }),
-        };
+        if (allowForcedRawBom && input.force === true) {
+            bomEncoding = null;
+        } else {
+            return {
+                failure: reply({
+                    error: "bom-conflict",
+                    path: abs,
+                    bom: bomEncoding,
+                    ...encodingFields(enc),
+                    hint: "a BOM must match the named encoding; choose a matching encoding or drop the BOM",
+                }),
+            };
+        }
     }
     if (conflicts(kind, enc.label) && input.force !== true) {
         return {
@@ -217,7 +216,13 @@ function prepareEdit(abs, enc, input, { required, bomChoice }) {
             }),
         };
     }
-    return { data, currentNewlines, bomEncoding };
+    const body = exists ? (bomEncoding ? splitBOM(data).body : data) : null;
+    let currentNewlines = exists ? newlineStyle(data) : "none";
+    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
+        const dec = decodeStrict(body, enc.label);
+        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
+    }
+    return { data, body, currentNewlines, bomEncoding };
 }
 
 // Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
@@ -497,10 +502,10 @@ export default Plugin.define({
                     const prep = prepareEdit(abs, enc, input, {
                         required: true,
                         bomChoice: "keep",
+                        allowForcedRawBom: true,
                     });
                     if (prep.failure) return prep.failure;
-                    const { data, currentNewlines, bomEncoding } = prep;
-                    const { body } = splitBOM(data);
+                    const { body, currentNewlines, bomEncoding } = prep;
                     const decoded = decodeStrict(body, enc.label);
                     if (decoded.error) {
                         return reply({ error: decoded.error, ...encodingFields(enc), path: abs });

@@ -137,6 +137,8 @@ ok("0x80 is not EUR in latin1", decodeStrict(Buffer.from([0x80]), "windows-1252"
 ok("latin1 byte identity", [...encodeText("caf\u00e9", "iso-8859-1").bytes].join(",") === "99,97,102,233");
 ok("us-ascii rejects high bytes", decodeStrict(Buffer.from([0x41, 0xe9]), "us-ascii").error === "decode-failed");
 ok("us-ascii write rejects non-ascii", encodeText("caf\u00e9", "us-ascii").error === "unencodable");
+ok("iso-8859-1 reports full code point for emoji", encodeText("a\u{1F600}", "iso-8859-1").character === "U+1F600");
+ok("us-ascii reports full code point for emoji", encodeText("a\u{1F600}", "us-ascii").character === "U+1F600");
 ok("utf-16 is refused as ambiguous", resolveEncoding("utf-16").error === "ambiguous-encoding");
 ok("unicode is refused as ambiguous", resolveEncoding("unicode").error === "ambiguous-encoding");
 ok("utf-16le stays explicit", resolveEncoding("utf-16le").label === "utf-16le");

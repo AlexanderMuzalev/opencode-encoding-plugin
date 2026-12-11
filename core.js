@@ -267,9 +267,10 @@ export function encodeText(text, label) {
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
             if (code >= limit) {
+                const cp = text.codePointAt(i);
                 return {
                     error: "unencodable", encoding: label, position: String(i),
-                    character: "U+" + code.toString(16).toUpperCase(),
+                    character: "U+" + cp.toString(16).toUpperCase(),
                 };
             }
             out[i] = code;

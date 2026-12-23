@@ -157,6 +157,36 @@ ok("write asserts edit on the resolved new path",
     h.assertions.at(-1).action === "edit" &&
     h.assertions.at(-1).resources[0] === `${path.basename(actualDir)}/nested/new.pas`);
 
+// Compare the final bytes after BOM handling and newline conversion.
+{
+    const input = { path: inTmp("unchanged.txt"), encoding: "utf-8" };
+    const empty = await h.tools.write.execute({ ...input, text: "" }, context);
+    assert.equal(fields(empty).changed, "yes");
+    assert.equal(fs.statSync(input.path).size, 0);
+    const text = "one\ntwo\n";
+    const initial = await h.tools.write.execute({ ...input, text, bom: "utf-8", newline: "crlf" }, context);
+    assert.equal(fields(initial).changed, "yes");
+    const spy = mock.method(fs, "writeFileSync");
+    try {
+        const same = await h.tools.write.execute({ ...input, text }, context);
+        assert.equal(fields(same).changed, "no");
+        const edit = await h.tools.edit.execute({
+            ...input, oldString: "one\ntwo", newString: "one\r\ntwo",
+        }, context);
+        assert.equal(fields(edit).changed, "no");
+        assert.equal(fields(edit).replacements, "0");
+        assert.equal(spy.mock.callCount(), 0);
+    } finally {
+        spy.mock.restore();
+    }
+    const drop = await h.tools.write.execute({ ...input, text, bom: "none" }, context);
+    assert.equal(fields(drop).changed, "yes");
+    assert.equal(fs.readFileSync(input.path, "utf8"), "one\r\ntwo\r\n");
+    const edit = await h.tools.edit.execute({ ...input, oldString: "one", newString: "first" }, context);
+    assert.equal(fields(edit).changed, "yes");
+    assert.equal(fields(edit).replacements, "1");
+}
+
 const stressFile = inTmp("stress.pas");
 let stressOk = true;
 for (let i = 0; i < 25; i++) {

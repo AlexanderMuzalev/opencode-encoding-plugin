@@ -139,7 +139,7 @@ function writeBytes(abs, bytes) {
     } catch (e) {
         return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
     }
-    return { bytes };
+    return { bytes, changed: "yes" };
 }
 
 function encodingFields(enc) {
@@ -221,7 +221,7 @@ function prepareEdit(abs, enc, input, { required, bomChoice, allowForcedRawBom =
 // Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
 // byte-fidelity check used by edit: re-encoding the untouched original text
 // must reproduce its bytes exactly, otherwise the edit could corrupt other parts.
-function encodeAndWrite(abs, enc, bomEncoding, text, { originalBody, force }) {
+function encodeAndWrite(abs, enc, { data, bomEncoding }, text, { originalBody, force }) {
     const encoded = encodeText(text, enc.label);
     if (encoded.error === "not-supported") {
         return {
@@ -281,6 +281,7 @@ function encodeAndWrite(abs, enc, bomEncoding, text, { originalBody, force }) {
     const bytes = bomEncoding
         ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
         : encoded.bytes;
+    if (data !== null && bytes.equals(data)) return { bytes, changed: "no" };
     return writeBytes(abs, bytes);
 }
 
@@ -459,7 +460,7 @@ export default Plugin.define({
                         } else style = currentNewlines;
                     }
                     const text = normalizeNewlineText(input.text, style);
-                    const out = encodeAndWrite(abs, enc, bomEncoding, text, { force: input.force });
+                    const out = encodeAndWrite(abs, enc, prep, text, { force: input.force });
                     if (out.failure) return out.failure;
                     const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")
                         ? textNewlineStyle(text)
@@ -470,6 +471,7 @@ export default Plugin.define({
                         bom: bomEncoding ?? "none",
                         newlines,
                         bytes: out.bytes.length,
+                        changed: out.changed,
                         roundtrip: "ok",
                     });
                 },
@@ -534,7 +536,7 @@ export default Plugin.define({
                                 : "oldString must match the file's exact text and newline style",
                         });
                     }
-                    const out = encodeAndWrite(abs, enc, bomEncoding, replaced.text, {
+                    const out = encodeAndWrite(abs, enc, prep, replaced.text, {
                         originalBody: { text: originalText, bytes: body },
                         force: input.force,
                     });
@@ -548,7 +550,8 @@ export default Plugin.define({
                         bom: bomEncoding ?? "none",
                         newlines,
                         bytes: out.bytes.length,
-                        replacements: replaced.count,
+                        changed: out.changed,
+                        replacements: out.changed === "yes" ? replaced.count : 0,
                         byte_fidelity: "ok",
                         roundtrip: "ok",
                     });

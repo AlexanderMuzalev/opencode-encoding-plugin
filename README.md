@@ -65,6 +65,10 @@ Input and output files are limited to 16 MiB. If the final bytes, including
 the BOM and converted line endings, exceed that limit, the tool returns
 `file-too-large` before creating or overwriting the file.
 
+All three modifying tools return `changed=no` and skip the write if the
+final bytes match the existing file. An unchanged edit reports zero
+replacements. Creating a file, even an empty one, returns `changed=yes`.
+
 The plugin follows the same local write strategy as OpenCode's built-in
 `write` and `edit` tools. It writes validated bytes directly to the
 authorized path.

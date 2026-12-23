@@ -316,6 +316,21 @@ assert.equal(textOf(await policy.tools.read.execute(allowed, context)), "allowed
 assert.deepEqual(policy.assertions, ["edit", "read"]);
 
 // 6. fs failures are reported, not thrown
+for (const code of ["EIO", "EACCES"]) {
+    const original = fs.readFileSync(target);
+    const stat = mock.method(fs, "statSync", () => { throw Object.assign(new Error(code), { code }); });
+    const write = mock.method(fs, "writeFileSync");
+    try {
+        const result = await h.tools.write.execute({ path: target, encoding: "us-ascii", text: "replacement" }, context);
+        assert.equal(fields(result).error, "io-error");
+        assert.equal(fields(result).code, code);
+        assert.equal(write.mock.callCount(), 0);
+    } finally {
+        stat.mock.restore();
+        write.mock.restore();
+    }
+    assert.deepEqual(fs.readFileSync(target), original);
+}
 const missing = await h.tools.read.execute({ path: inTmp("nope.pas"), encoding: "windows-1251" }, context);
 ok("missing file -> missing-file", fields(missing).error === "missing-file");
 const asDir = await h.tools.detect.execute({ path: tmp }, context);

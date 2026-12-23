@@ -103,20 +103,16 @@ async function assertAccess(ctx, context, action, { abs, resource, external }) {
     await ctx.permission.assert({ ...base, action, resources: [resource], save: [resource] });
 }
 
-function statOrNull(abs) {
-    try {
-        return fs.statSync(abs);
-    } catch {
-        return null;
-    }
-}
-
 function readBytes(abs, required) {
-    const st = statOrNull(abs);
+    let st;
+    try {
+        st = fs.statSync(abs, { throwIfNoEntry: false });
+    } catch (e) {
+        return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
+    }
+    if (!st && !required) return { data: null };
     if (!st || st.isDirectory()) {
-        return required
-            ? { failure: reply({ error: "missing-file", path: abs }) }
-            : { data: null };
+        return { failure: reply({ error: "missing-file", path: abs }) };
     }
     if (!st.isFile()) {
         return {

@@ -129,9 +129,17 @@ function readBytes(abs, required) {
     }
 }
 
-function writeBytes(target, bytes) {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, bytes);
+function writeBytes(abs, bytes) {
+    if (bytes.length > MAX_FILE_BYTES) {
+        return { failure: reply({ error: "file-too-large", path: abs, limit: MAX_FILE_BYTES, bytes: bytes.length }) };
+    }
+    try {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, bytes);
+    } catch (e) {
+        return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
+    }
+    return { bytes };
 }
 
 function encodingFields(enc) {
@@ -261,12 +269,7 @@ function encodeAndWrite(abs, enc, bomEncoding, text, originalBody) {
     const bytes = bomEncoding
         ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
         : encoded.bytes;
-    try {
-        writeBytes(abs, bytes);
-    } catch (e) {
-        return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
-    }
-    return { bytes };
+    return writeBytes(abs, bytes);
 }
 
 const pathSchema = { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false };
@@ -612,11 +615,8 @@ export default Plugin.define({
                             hint: "file could be UTF-16; retry with encoding only if known to be UTF-8 or single-byte text",
                         });
                     }
-                    try {
-                        writeBytes(abs, fixed);
-                    } catch (e) {
-                        return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
-                    }
+                    const out = writeBytes(abs, fixed);
+                    if (out.failure) return out.failure;
                     return reply({
                         path: abs,
                         ...info,

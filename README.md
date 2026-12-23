@@ -61,6 +61,10 @@ file path. Saved approvals for these actions remain file-specific.
 
 ### How writes work
 
+Input and output files are limited to 16 MiB. If the final bytes, including
+the BOM and converted line endings, exceed that limit, the tool returns
+`file-too-large` before creating or overwriting the file.
+
 The plugin follows the same local write strategy as OpenCode's built-in
 `write` and `edit` tools. It writes validated bytes directly to the
 authorized path.

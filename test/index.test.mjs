@@ -351,6 +351,31 @@ try {
 const badEnc = await h.tools.read.execute({ path: target, encoding: "koi8-fake" }, context);
 ok("unknown encoding -> unknown-encoding", fields(badEnc).error === "unknown-encoding");
 
+// The final size includes the BOM and any expansion from line endings or edits.
+{
+    const limit = 16 * 1024 * 1024;
+    const file = inTmp("expanded.txt");
+    const base = { path: file, encoding: "utf-16le", bom: "utf-16le" };
+    const text = "x".repeat(limit / 2);
+    const large = fields(await h.tools.write.execute({ ...base, text }, context));
+    assert.equal(large.error, "file-too-large");
+    assert.equal(large.bytes, String(limit + 2));
+    assert.equal(fs.existsSync(file), false);
+    const exact = fields(await h.tools.write.execute({ ...base, text: text.slice(1) }, context));
+    assert.equal(exact.bytes, String(limit));
+    fs.writeFileSync(file, "X");
+    const expanded = await h.tools.edit.execute({
+        path: file, encoding: "utf-8", oldString: "X", newString: text + text + "x",
+    }, context);
+    assert.equal(fields(expanded).error, "file-too-large");
+    assert.equal(fs.readFileSync(file, "ascii"), "X");
+    const breaks = Buffer.alloc(limit / 2 + 1, 10);
+    fs.writeFileSync(file, breaks);
+    const fixed = await h.tools.fix_newlines.execute({ path: file, to: "crlf" }, context);
+    assert.equal(fields(fixed).error, "file-too-large");
+    assert.deepEqual(fs.readFileSync(file), breaks);
+}
+
 // 7. control characters in a path cannot inject a fake header line
 const weird = inTmp("weird\nerror=injected.pas");
 const weirdResult = await h.tools.detect.execute({ path: weird }, context);

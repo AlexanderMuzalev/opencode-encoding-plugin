@@ -1,6 +1,6 @@
 {
   "name": "opencode-encoding-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenCode plugin for reading and writing source files whose bytes must stay in an explicitly named non-UTF-8 encoding.",
   "type": "module",
   "exports": {

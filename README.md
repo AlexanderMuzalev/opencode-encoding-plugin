@@ -20,7 +20,7 @@ encoding, never guess encodings, and verify round-trip fidelity before writing.
   and hard links without creating temporary files.
 - **Native OpenCode permissions** — resolves symlinks first and enforces
   OpenCode's built-in `read`, `edit`, and `external_directory` permission
-  checks on the canonical path.
+  checks using the resolved target.
 - **Zero runtime dependencies** — uses only built-in runtime APIs (`node:fs`,
   `node:path`, WHATWG `TextDecoder`) alongside `@opencode/plugin`.
 
@@ -37,10 +37,23 @@ All tools live in the `encoding` Code Mode namespace.
 | `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
-`write`, `edit`, and `fix_newlines` assert the `edit` permission; `read` and
-`detect` assert `read`. Permission checks use the resolved file path after
-following symbolic links. If that path is outside the active Location,
-the tool also asserts `external_directory`.
+
+### Permissions
+
+`write`, `edit`, and `fix_newlines` require `edit`. Both `read` and `detect`
+require `read`. The plugin resolves symbolic links before checking permissions,
+including links in the parent directories of new files.
+
+Within the active Location or its project, rules match paths relative to the
+Location, with forward slashes. For example, from `repo/app`, the rule
+`secrets/*` matches `repo/app/secrets/key.txt`, and a sibling project file
+uses `../shared/utils.pas`. If the project directory is missing from the
+Location data or is a filesystem root, only the Location counts as internal.
+
+For external files, the plugin first checks `external_directory` against
+the parent directory pattern (for example, `C:/shared/*`), then checks
+`read` or `edit` against the absolute file path. Saved approvals request
+only the file resource. The plugin requests no saved directory approval.
 
 ### How writes work
 

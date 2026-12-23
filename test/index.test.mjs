@@ -80,18 +80,18 @@ const inTmp = (name) => path.join(tmp, name);
 const h = await setup(tmp);
 ok("all five tools registered", ["detect", "read", "write", "edit", "fix_newlines"].every((n) => h.tools[n]));
 
-// 2. detect asserts read with a canonical absolute path
+// 2. Permission resources are relative, while reported paths remain absolute.
 const target = inTmp("plain.pas");
 fs.writeFileSync(target, Buffer.from("unit Foo;\r\nend.\r\n", "ascii"));
 const det = await h.tools.detect.execute({ path: target }, context);
 ok("detect reports byte count", fields(det).bytes === String(Buffer.byteLength("unit Foo;\r\nend.\r\n")), JSON.stringify(fields(det)));
-ok("detect asserts read", h.assertions.some((a) => a.action === "read" && a.resources[0] === target));
+ok("detect asserts read", h.assertions.at(-1).action === "read" && h.assertions.at(-1).resources[0] === "plain.pas");
 ok("detect uses canonical absolute path", fields(det).path === target);
 
 // 3. relative paths resolve against the Location
 const rel = await h.tools.detect.execute({ path: "plain.pas" }, context);
 ok("relative path resolved to Location", fields(rel).path === target);
-ok("relative path asserts the resolved path", h.assertions.some((a) => a.resources[0] === target));
+ok("relative path asserts the resolved path", h.assertions.at(-1).resources[0] === "plain.pas");
 
 // Resolve an ordinary in-project directory link before asserting permission.
 const actualDir = fs.mkdtempSync(inTmp("actual-"));
@@ -102,7 +102,7 @@ fs.writeFileSync(linkedFile, "unit Example;\n");
 await h.tools.detect.execute({ path: path.join(linkedDir, "example.pas") }, context);
 const linkedAssertion = h.assertions.at(-1);
 ok("detect asserts read on the file behind a local link",
-    linkedAssertion.action === "read" && linkedAssertion.resources[0] === linkedFile);
+    linkedAssertion.action === "read" && linkedAssertion.resources[0] === `${path.basename(actualDir)}/example.pas`);
 
 // 4. read asserts read; write and fix_newlines assert edit
 const rd = await h.tools.read.execute({ path: target, encoding: "windows-1251" }, context);
@@ -110,8 +110,8 @@ ok("read asserts read", h.assertions.filter((a) => a.action === "read").length >
 ok("read returns text", rd.content.includes("unit Foo;"));
 
 const wr = await h.tools.write.execute({ path: inTmp("out.pas"), encoding: "windows-1251", text: "unit Bar;\nend.\n" }, context);
-ok("write asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === inTmp("out.pas")));
-ok("edit approval can be saved", h.assertions.some((a) => a.action === "edit" && a.save[0] === inTmp("out.pas")));
+ok("write asserts edit", h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === "out.pas");
+assert.deepEqual(h.assertions.at(-1).save, ["out.pas"]);
 ok("write succeeded", fields(wr).roundtrip === "ok", JSON.stringify(fields(wr)));
 
 if (process.platform !== "win32") {
@@ -146,7 +146,8 @@ const newWrite = await h.tools.write.execute({
 ok("write creates a new file under the resolved directory",
     fields(newWrite).roundtrip === "ok" && fs.readFileSync(newFile, "ascii") === "unit New;\n");
 ok("write asserts edit on the resolved new path",
-    h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === newFile);
+    h.assertions.at(-1).action === "edit" &&
+    h.assertions.at(-1).resources[0] === `${path.basename(actualDir)}/nested/new.pas`);
 
 const stressFile = inTmp("stress.pas");
 let stressOk = true;
@@ -180,14 +181,21 @@ try {
 }
 
 const fx = await h.tools.fix_newlines.execute({ path: target, to: "lf" }, context);
-ok("fix_newlines asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === target));
+ok("fix_newlines asserts edit", h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === "plain.pas");
 ok("fix_newlines changed the file", fields(fx).changed === "yes");
 
 // 5. paths outside the Location also assert external_directory
 const outside = `${tmp}-outside.pas`;
 fs.writeFileSync(outside, Buffer.from("unit Out;\n", "ascii"));
 await h.tools.detect.execute({ path: outside }, context);
-ok("outside path asserts external_directory", h.assertions.some((a) => a.action === "external_directory" && a.resources[0] === outside));
+const slash = (file) => file.split(path.sep).join("/");
+const [directoryCheck, fileCheck] = h.assertions.slice(-2);
+assert.equal(directoryCheck.action, "external_directory");
+assert.deepEqual(directoryCheck.resources, [slash(path.join(path.dirname(outside), "*"))]);
+assert.deepEqual(directoryCheck.save, []);
+assert.equal(fileCheck.action, "read");
+assert.deepEqual(fileCheck.resources, [slash(outside)]);
+assert.deepEqual(fileCheck.save, [slash(outside)]);
 fs.unlinkSync(outside);
 
 // Stop at the permission boundary. This target does not exist and no I/O is authorized.
@@ -206,12 +214,73 @@ await assert.rejects(blocked.tools.write.execute({
 const [externalAssertion] = blocked.assertions;
 ok("external_directory checks the resolved path before edit",
     blocked.assertions.length === 1 && externalAssertion.action === "external_directory"
-    && externalAssertion.resources[0] === blockedFile && !fs.existsSync(blockedFile));
+    && externalAssertion.resources[0] === slash(path.join(actualDir, "*")) && !fs.existsSync(blockedFile));
+
+// A sibling inside the project is internal, even when reached through a link.
+const nested = await setup(separateProject);
+nested.ctx.location.project = { directory: tmp };
+await nested.tools.detect.execute({ path: "linked/example.pas" }, context);
+assert.equal(nested.assertions.length, 1);
+assert.equal(nested.assertions[0].action, "read");
+assert.deepEqual(nested.assertions[0].resources, [`../${path.basename(actualDir)}/example.pas`]);
+for (const directory of [separateProject, path.parse(tmp).root]) {
+    nested.ctx.location.project = { directory };
+    await nested.tools.detect.execute({ path: "linked/example.pas" }, context);
+    assert.equal(nested.assertions.at(-2).action, "external_directory");
+    assert.deepEqual(nested.assertions.at(-1).resources, [slash(linkedFile)]);
+}
+
+// A missed deny would allow the request. A missed allow would require a prompt.
+const policy = await setup(tmp);
+for (const dir of ["secrets", "protected"]) {
+    fs.mkdirSync(inTmp(dir));
+    fs.writeFileSync(inTmp(`${dir}/file.txt`), "before\r\n");
+}
+fs.symlinkSync(inTmp("secrets"), inTmp("alias"), "junction");
+policy.ctx.permission.assert = async ({ action, resources, save }) => {
+    assert.deepEqual(save, resources);
+    assert.equal(resources.length, 1);
+    const [resource] = resources;
+    if (action === "read" && resource.startsWith("secrets/")) throw denied;
+    if (action === "edit" && resource.startsWith("protected/")) throw denied;
+};
+const protectedPath = inTmp("protected/file.txt");
+const reads = mock.method(fs, "readFileSync");
+const writes = mock.method(fs, "writeFileSync");
+try {
+    for (const [tool, input] of [
+        ["detect", { path: "alias/file.txt" }],
+        ["read", { path: "secrets/file.txt", encoding: "us-ascii" }],
+        ["write", { path: "protected/new.txt", encoding: "us-ascii", text: "new" }],
+        ["edit", { path: protectedPath, encoding: "us-ascii", oldString: "before", newString: "after" }],
+        ["fix_newlines", { path: protectedPath, to: "lf" }],
+    ]) {
+        await assert.rejects(policy.tools[tool].execute(input, context), (error) => error === denied);
+    }
+    assert.equal(reads.mock.callCount(), 0);
+    assert.equal(writes.mock.callCount(), 0);
+} finally {
+    reads.mock.restore();
+    writes.mock.restore();
+}
+assert.equal(fs.readFileSync(protectedPath, "ascii"), "before\r\n");
+assert.equal(fs.existsSync(inTmp("protected/new.txt")), false);
+policy.ctx.permission.assert = async ({ action, resources, save }) => {
+    if (!resources[0].startsWith("src/")) throw new Error("unexpected permission prompt");
+    assert.deepEqual(resources, ["src/allowed.txt"]);
+    assert.deepEqual(save, ["src/allowed.txt"]);
+    policy.assertions.push(action);
+};
+const allowed = { path: inTmp("src/allowed.txt"), encoding: "us-ascii" };
+await policy.tools.write.execute({ ...allowed, text: "allowed" }, context);
+assert.equal(textOf(await policy.tools.read.execute(allowed, context)), "allowed");
+assert.deepEqual(policy.assertions, ["edit", "read"]);
 
 // 6. fs failures are reported, not thrown
 const missing = await h.tools.read.execute({ path: inTmp("nope.pas"), encoding: "windows-1251" }, context);
 ok("missing file -> missing-file", fields(missing).error === "missing-file");
 const asDir = await h.tools.detect.execute({ path: tmp }, context);
+assert.deepEqual(h.assertions.at(-1).resources, ["."]);
 ok("directory -> missing-file", fields(asDir).error === "missing-file");
 // Simulate the file type without opening an actual special file.
 mock.method(fs, "statSync", () => ({ isDirectory: () => false, isFile: () => false, size: 0 }));
@@ -395,7 +464,7 @@ const edExpected = Buffer.concat([
     Buffer.from("\r\nend.\r\n"),
 ]);
 ok("edit is byte-exact outside the replacement", fs.readFileSync(cpEditFile).equals(edExpected));
-ok("edit asserts edit permission", h.assertions.some((a) => a.action === "edit" && a.resources[0] === cpEditFile));
+ok("edit asserts edit permission", h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === "edit.pas");
 
 // Win32 may collapse trailing spaces, so use a leading space there.
 const spacedName = process.platform === "win32" ? " note.txt" : "note.txt ";

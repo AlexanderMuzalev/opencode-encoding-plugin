@@ -3,9 +3,8 @@
 // source files whose bytes must stay in an explicitly named non-UTF-8 encoding
 // (CP1251 etc.): the built-in read/write/edit tools always re-encode through UTF-8.
 //
-// Every tool asserts the matching permission against a canonical absolute path:
-// readers assert "read", writers assert "edit", and paths outside the active
-// Location also assert "external_directory".
+// Resolve links before deriving OpenCode permission resources. Only disk I/O
+// and tool reports use the canonical absolute path for internal files.
 
 import { Plugin } from "@opencode/plugin";
 import fs from "node:fs";
@@ -62,7 +61,17 @@ function resolveTarget(ctx, p) {
     const dir = locationDir(ctx);
     const requested = path.isAbsolute(p) ? path.normalize(p) : path.resolve(dir, p);
     try {
-        return { abs: canonicalPath(requested), dir: canonicalPath(dir) };
+        const abs = canonicalPath(requested);
+        const location = canonicalPath(dir);
+        const projectDir = ctx.location?.project?.directory;
+        let external = isOutside(location, abs);
+        if (external && projectDir && path.isAbsolute(projectDir)) {
+            const project = canonicalPath(projectDir);
+            // OpenCode can use a filesystem root for a project without a VCS.
+            if (project !== path.parse(project).root) external = isOutside(project, abs);
+        }
+        const resource = permissionPath(external ? abs : path.relative(location, abs) || ".");
+        return { abs, resource, external };
     } catch (e) {
         return { failure: reply({ error: "io-error", path: requested, code: e.code ?? "unknown" }) };
     }
@@ -73,18 +82,22 @@ function isOutside(dir, abs) {
     return rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
 }
 
-async function assertAccess(ctx, context, action, { abs, dir }) {
+function permissionPath(file) {
+    return file.split(path.sep).join("/");
+}
+
+async function assertAccess(ctx, context, action, { abs, resource, external }) {
     const source = { type: "tool", messageID: context.messageID, id: context.id };
     const base = { sessionID: context.sessionID, agent: context.agent, source };
-    if (isOutside(dir, abs)) {
+    if (external) {
         await ctx.permission.assert({
             ...base,
             action: "external_directory",
-            resources: [abs],
+            resources: [permissionPath(path.join(path.dirname(abs), "*"))],
             save: [],
         });
     }
-    await ctx.permission.assert({ ...base, action, resources: [abs], save: [abs] });
+    await ctx.permission.assert({ ...base, action, resources: [resource], save: [resource] });
 }
 
 function statOrNull(abs) {

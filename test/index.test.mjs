@@ -192,7 +192,7 @@ const slash = (file) => file.split(path.sep).join("/");
 const [directoryCheck, fileCheck] = h.assertions.slice(-2);
 assert.equal(directoryCheck.action, "external_directory");
 assert.deepEqual(directoryCheck.resources, [slash(path.join(path.dirname(outside), "*"))]);
-assert.deepEqual(directoryCheck.save, []);
+assert.deepEqual(directoryCheck.save, directoryCheck.resources);
 assert.equal(fileCheck.action, "read");
 assert.deepEqual(fileCheck.resources, [slash(outside)]);
 assert.deepEqual(fileCheck.save, [slash(outside)]);
@@ -215,6 +215,37 @@ const [externalAssertion] = blocked.assertions;
 ok("external_directory checks the resolved path before edit",
     blocked.assertions.length === 1 && externalAssertion.action === "external_directory"
     && externalAssertion.resources[0] === slash(path.join(actualDir, "*")) && !fs.existsSync(blockedFile));
+
+// Simulate OpenCode remembering only the patterns offered for "Always allow".
+const external = await setup(separateProject);
+const prompts = [];
+const saved = [];
+const fileChecks = [];
+external.ctx.permission.assert = async ({ action, resources, save }) => {
+    const [resource] = resources;
+    if (action !== "external_directory") {
+        assert.deepEqual(save, [resource]);
+        fileChecks.push([action, resource]);
+        return;
+    }
+    if (saved.some((pattern) => resource.startsWith(pattern.slice(0, -1)))) return;
+    prompts.push(resource);
+    if (prompts.length === 2) saved.push(...save); // First reply is once, second is always.
+};
+const parentPattern = slash(path.join(actualDir, "*"));
+await external.tools.detect.execute({ path: "linked/example.pas" }, context);
+await external.tools.detect.execute({ path: "linked/example.pas" }, context);
+assert.deepEqual(prompts, [parentPattern, parentPattern]);
+assert.deepEqual(saved, [parentPattern]);
+const secondFile = path.join(actualDir, "second.pas");
+await external.tools.write.execute({ path: secondFile, encoding: "us-ascii", text: "second" }, context);
+await external.tools.detect.execute({ path: newFile }, context);
+assert.equal(prompts.length, 2);
+assert.deepEqual(fileChecks.slice(-2), [["edit", slash(secondFile)], ["read", slash(newFile)]]);
+const sibling = fs.mkdtempSync(inTmp("sibling-"));
+fs.writeFileSync(path.join(sibling, "other.pas"), "other");
+await external.tools.detect.execute({ path: path.join(sibling, "other.pas") }, context);
+assert.deepEqual(prompts, [parentPattern, parentPattern, slash(path.join(sibling, "*"))]);
 
 // A sibling inside the project is internal, even when reached through a link.
 const nested = await setup(separateProject);

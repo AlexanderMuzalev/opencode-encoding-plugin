@@ -51,9 +51,13 @@ uses `../shared/utils.pas`. If the project directory is missing from the
 Location data or is a filesystem root, only the Location counts as internal.
 
 For external files, the plugin first checks `external_directory` against
-the parent directory pattern (for example, `C:/shared/*`), then checks
-`read` or `edit` against the absolute file path. Saved approvals request
-only the file resource. The plugin requests no saved directory approval.
+the resolved parent directory pattern (for example, `C:/shared/*`).
+Choosing **Always allow** saves that pattern for the current OpenCode
+project. It covers the directory and its subdirectories. A one-time
+approval applies only to the current request.
+
+The plugin still checks `read` or `edit` separately against the absolute
+file path. Saved approvals for these actions remain file-specific.
 
 ### How writes work
 

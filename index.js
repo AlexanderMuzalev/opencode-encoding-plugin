@@ -92,11 +92,12 @@ async function assertAccess(ctx, context, action, { abs, resource, external }) {
     const source = { type: "tool", messageID: context.messageID, id: context.id };
     const base = { sessionID: context.sessionID, agent: context.agent, source };
     if (external) {
+        const pattern = permissionPath(path.join(path.dirname(abs), "*"));
         await ctx.permission.assert({
             ...base,
             action: "external_directory",
-            resources: [permissionPath(path.join(path.dirname(abs), "*"))],
-            save: [],
+            resources: [pattern],
+            save: [pattern],
         });
     }
     await ctx.permission.assert({ ...base, action, resources: [resource], save: [resource] });

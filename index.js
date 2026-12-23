@@ -10,6 +10,7 @@ import { Plugin } from "@opencode/plugin";
 import fs from "node:fs";
 import path from "node:path";
 import {
+    SINGLE_BYTE_LABELS,
     asciiSafeName,
     bomInfo,
     bomBytes,
@@ -32,6 +33,7 @@ import {
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_LINES = 2000;
+const NEWLINE_ENCODINGS = new Set(["utf-8", "us-ascii", "iso-8859-1", ...SINGLE_BYTE_LABELS]);
 
 function report(fields) {
     return formatReport(fields);
@@ -536,12 +538,16 @@ export default Plugin.define({
             editor.add({
                 name: "fix_newlines",
                 description:
-                    "Convert a file's line endings in place at byte level (encoding bytes untouched, no encoding " +
-                    "argument). Refuses NUL-containing and binary-looking files, and changes that could " +
-                    "corrupt UTF-16. Only on an explicit user request; idempotent.",
+                    "Convert only line endings in place on explicit request. Supply a known UTF-8 or single-byte " +
+                    "encoding to resolve ambiguity with BOM-less UTF-16. Never guess. Refuses UTF-16 BOMs " +
+                    "and binary-looking files.",
                 input: {
                     type: "object",
-                    properties: { path: { type: "string" }, to: { type: "string", enum: ["crlf", "lf", "cr"] } },
+                    properties: {
+                        path: { type: "string" },
+                        to: { type: "string", enum: ["crlf", "lf", "cr"] },
+                        encoding: { type: "string", description: "Known UTF-8 or single-byte encoding, e.g. windows-1251" },
+                    },
                     required: ["path", "to"],
                     additionalProperties: false,
                 },
@@ -551,6 +557,21 @@ export default Plugin.define({
                     if (target.failure) return target.failure;
                     const { abs } = target;
                     await assertAccess(ctx, context, "edit", target);
+                    const enc = input.encoding === undefined ? null : resolveEncoding(input.encoding);
+                    if (enc?.error === "ambiguous-encoding" || enc?.label === "utf-16le" || enc?.label === "utf-16be") {
+                        return reply({
+                            error: enc.error ?? "not-supported", path: abs,
+                            encoding: enc.label ?? enc.requested,
+                            hint: "for UTF-16 use encoding_read and encoding_write with the known byte order",
+                        });
+                    }
+                    if (enc?.error) return encodingError(enc, input.encoding);
+                    if (enc && !NEWLINE_ENCODINGS.has(enc.label)) {
+                        return reply({
+                            error: "not-supported", path: abs, ...encodingFields(enc),
+                            hint: "fix_newlines supports UTF-8 and single-byte encodings only",
+                        });
+                    }
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
@@ -562,16 +583,24 @@ export default Plugin.define({
                             hint: "file looks UTF-16 or binary; normalize via encoding_read/encoding_write with a named encoding",
                         });
                     }
+                    const info = enc ? encodingFields(enc) : {};
+                    if (enc) {
+                        if (bom && !bomMatches(bom.encoding, enc.label)) {
+                            return reply({ error: "bom-conflict", path: abs, ...info, bom: bom.encoding });
+                        }
+                        const decoded = decodeStrict(data, enc.label);
+                        if (decoded.error) return reply({ path: abs, ...info, ...decoded });
+                    }
                     const before = newlineStyle(data);
                     const fixed = fixNewlineBytes(data, input.to);
-                    if (fixed.equals(data)) return reply({ path: abs, newlines: before, changed: "no" });
+                    if (fixed.equals(data)) return reply({ path: abs, ...info, newlines: before, changed: "no" });
                     // A CR or LF byte can be part of a UTF-16 character even without NULs.
-                    if (!bom && data.length % 2 === 0 &&
+                    if (!enc && !bom && data.length % 2 === 0 &&
                         (!decodeStrict(data, "utf-16le").error || !decodeStrict(data, "utf-16be").error)) {
                         return reply({
                             error: "unsafe-encoding",
                             path: abs,
-                            hint: "file could be UTF-16; normalize via encoding_read/encoding_write with a named encoding",
+                            hint: "file could be UTF-16; retry with encoding only if known to be UTF-8 or single-byte text",
                         });
                     }
                     try {
@@ -581,6 +610,7 @@ export default Plugin.define({
                     }
                     return reply({
                         path: abs,
+                        ...info,
                         newlines_before: before,
                         newlines_after: newlineStyle(fixed),
                         changed: "yes",

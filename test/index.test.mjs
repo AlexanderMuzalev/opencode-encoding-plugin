@@ -443,6 +443,66 @@ ok("utf-8 BOM file converted to crlf", fields(fxBom).changed === "yes" && fields
 const fxBomAgain = await h.tools.fix_newlines.execute({ path: bomFixFile, to: "crlf" }, context);
 ok("fix_newlines is idempotent", fields(fxBomAgain).changed === "no");
 
+// A known encoding resolves only the ambiguity with BOM-less UTF-16.
+const newlineTool = h.tools.fix_newlines;
+assert.equal(newlineTool.input.properties.encoding.type, "string");
+assert.deepEqual(newlineTool.input.required, ["path", "to"]);
+const sampleFile = inTmp("newlines.txt");
+const convert = async (options = {}) =>
+    fields(await newlineTool.execute({ path: sampleFile, to: "crlf", ...options }, context));
+const evenAscii = Buffer.from("abc\ndef\n");
+fs.writeFileSync(sampleFile, evenAscii);
+assert.equal((await convert()).error, "unsafe-encoding");
+assert.equal((await convert({ to: "lf" })).changed, "no");
+assert.deepEqual(fs.readFileSync(sampleFile), evenAscii);
+fs.writeFileSync(sampleFile, "abc\ndefg\n");
+assert.equal((await convert()).changed, "yes");
+assert.equal(fs.readFileSync(sampleFile, "ascii"), "abc\r\ndefg\r\n");
+
+for (const [encoding, original, expected] of [
+    ["us-ascii", evenAscii, Buffer.from("abc\r\ndef\r\n")],
+    ["ascii", Buffer.from("abc\ndefg\n"), Buffer.from("abc\r\ndefg\r\n")],
+    ["cp1251", Buffer.from([0xcf, 0xf0, 0xe8, 10]), Buffer.from([0xcf, 0xf0, 0xe8, 13, 10])],
+    ["latin1", Buffer.from([0x80, 13]), Buffer.from([0x80, 13, 10])],
+    ["utf-8", Buffer.from("A\u0431\n"), Buffer.from("A\u0431\r\n")],
+    ["utf-8", Buffer.from("\ufeffa\rb\nc\r\n"), Buffer.from("\ufeffa\r\nb\r\nc\r\n")],
+]) {
+    fs.writeFileSync(sampleFile, original);
+    const result = await convert({ encoding });
+    assert.equal(result.changed, "yes", JSON.stringify(result));
+    assert.deepEqual(fs.readFileSync(sampleFile), expected);
+    if (encoding === "cp1251") {
+        assert.equal(result.encoding, "windows-1251");
+        assert.equal(result.requested, encoding);
+    }
+    const spy = mock.method(fs, "writeFileSync");
+    try {
+        assert.equal((await convert({ encoding })).changed, "no");
+        assert.equal(spy.mock.callCount(), 0);
+    } finally {
+        spy.mock.restore();
+    }
+}
+
+for (const [encoding, original, error] of [
+    ["", evenAscii, "unknown-encoding"],
+    ["unknown-codepage", evenAscii, "unknown-encoding"],
+    ["utf-16", evenAscii, "ambiguous-encoding"],
+    ["utf-16le", evenAscii, "not-supported"],
+    ["utf-16be", evenAscii, "not-supported"],
+    ["shift_jis", evenAscii, "not-supported"],
+    ["windows-1251", Buffer.from("\ufeffa\n"), "bom-conflict"],
+    ["utf-8", Buffer.from([0xc3, 10]), "decode-failed"],
+    ["us-ascii", Buffer.from([0x80, 13, 10]), "decode-failed"], // Already CRLF.
+    ["latin1", Buffer.from([0xff, 0xfe, 65, 10]), "unsafe-encoding"],
+    ["windows-1251", Buffer.from([0, 10]), "unsafe-encoding"],
+    ["utf-8", Buffer.from([1, 10]), "unsafe-encoding"],
+]) {
+    fs.writeFileSync(sampleFile, original);
+    assert.equal((await convert({ encoding })).error, error, encoding);
+    assert.deepEqual(fs.readFileSync(sampleFile), original);
+}
+
 // 11. encoding_edit: byte-faithful targeted replacement
 ok("edit tool registered", !!h.tools.edit);
 

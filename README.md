@@ -34,7 +34,7 @@ All tools live in the `encoding` Code Mode namespace.
 | `encoding_read` | Decode a file with the explicitly named encoding; returns LF-normalized text with a line window. |
 | `encoding_edit` | Replace one exact string while preserving every other byte (BOM, CRLF, mixed newlines). |
 | `encoding_write` | Encode text with the explicitly named encoding and write directly to the file. |
-| `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
+| `encoding_fix_newlines` | Convert line endings and preserve all other bytes. Optionally specify UTF-8 or a single-byte encoding. |
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
 
@@ -104,10 +104,26 @@ BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
 the default). `write` refuses to silently collapse mixed newline styles and
 aborts without writing if the encode/decode round-trip does not match.
 
-`fix_newlines` refuses to rewrite a file without a BOM if its bytes can be
-decoded as UTF-16LE or UTF-16BE. This can include ASCII and other text with an
-even byte count. To normalize a refused file, use `encoding_read` and
-`encoding_write` with its known encoding and the desired newline style.
+### Converting line endings
+
+When the user or project specifies UTF-8 or a supported single-byte encoding,
+pass it to `fix_newlines`. The tool validates the bytes and preserves the BOM
+and every byte outside line endings.
+
+```js
+encoding.fix_newlines({ path: "unit.pas", to: "crlf", encoding: "windows-1251" })
+```
+
+Without `encoding`, the tool refuses to change BOM-less files that also
+decode as UTF-16LE or UTF-16BE. This includes all even-length ASCII text.
+For example, converting `abc\ndef\n` to CRLF requires a known encoding such
+as `us-ascii`. A request for LF already matches and returns `changed=no`.
+
+A declaration skips only this ambiguity check. Never guess the encoding.
+Even a valid decode cannot prove which encoding produced the bytes.
+Invalid declarations and malformed input fail even when no change is needed.
+The tool rejects conflicting BOMs, binary-looking data and NUL bytes.
+For UTF-16, use `encoding_read` and `encoding_write` with the known byte order.
 
 ## Install
 

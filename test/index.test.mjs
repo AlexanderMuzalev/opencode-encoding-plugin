@@ -395,7 +395,7 @@ ok("read strips the BOM from text", !textOf(rdBom).startsWith("\ufeff"), JSON.st
 
 const latin1File = inTmp("latin1-bom-prefix.txt");
 const latin1Text = "\u00ef\u00bb\u00bfunit Bom;";
-const latin1Write = await h.tools.write.execute({ path: latin1File, encoding: "iso-8859-1", text: latin1Text }, context);
+const latin1Write = await h.tools.write.execute({ path: latin1File, encoding: "iso-8859-1", text: latin1Text, force: true }, context);
 const latin1Read = await h.tools.read.execute({ path: latin1File, encoding: "iso-8859-1", force: true }, context);
 ok("forced Latin-1 read preserves bytes that look like a UTF-8 BOM",
     fields(latin1Write).roundtrip === "ok" && textOf(latin1Read) === latin1Text,
@@ -412,6 +412,25 @@ ok("forced Latin-1 edit preserves mismatched BOM bytes as data",
     fields(latin1EditForced).replacements === "1" &&
     fs.readFileSync(latin1File).equals(Buffer.from("\u00ef\u00bb\u00bfunit Edit;", "latin1")),
     JSON.stringify(fields(latin1EditForced)));
+
+for (const encoding of ["utf-8", "utf-16le", "utf-16be"]) {
+    const input = { path: inTmp(encoding + "-prefix.txt"), encoding, text: "\ufeffhi" };
+    const refused = await h.tools.write.execute({ ...input, bom: "none", force: true }, context);
+    assert.equal(fields(refused).error, "bom-conflict");
+    assert.equal(fs.existsSync(input.path), false);
+    const explicit = await h.tools.write.execute({ ...input, bom: encoding }, context);
+    assert.equal(fields(explicit).bom, encoding);
+    assert.equal(textOf(await h.tools.read.execute({ path: input.path, encoding }, context)), input.text);
+}
+const prefixInput = { path: inTmp("prefix.pas"), encoding: "windows-1251" };
+const prefixText = "\u044f\u044e test"; // FF FE in CP1251
+const prefixWrite = await h.tools.write.execute({ ...prefixInput, text: prefixText }, context);
+assert.equal(fields(prefixWrite).error, "bom-conflict");
+assert.equal(fs.existsSync(prefixInput.path), false);
+fs.writeFileSync(prefixInput.path, "start");
+const prefixEdit = await h.tools.edit.execute({ ...prefixInput, oldString: "start", newString: prefixText }, context);
+assert.equal(fields(prefixEdit).error, "bom-conflict");
+assert.equal(fs.readFileSync(prefixInput.path, "ascii"), "start");
 
 const wrBom = await h.tools.write.execute({ path: bomFile, encoding: "utf-8", text: textOf(rdBom), newline: "crlf" }, context);
 ok("write preserves the BOM by default", fields(wrBom).bom === "utf-8", JSON.stringify(fields(wrBom)));

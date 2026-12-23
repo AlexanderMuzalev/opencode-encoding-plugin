@@ -112,6 +112,13 @@ BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
 the default). `write` refuses to silently collapse mixed newline styles and
 aborts without writing if the encode/decode round-trip does not match.
 
+If the first text bytes would be mistaken for a BOM, writes and edits
+return `bom-conflict`. To preserve a leading U+FEFF as text, write with an
+explicit matching BOM. For intentional legacy bytes that resemble a
+different encoding's BOM, use `force: true` when writing and reading them.
+When overwriting an existing mismatched signature, also specify `bom: "none"`
+to treat the prefix as part of the supplied text.
+
 When converting encodings, `newline: "keep"` uses the source file's line
 endings. If the source looks like UTF-16 but lacks a BOM or cannot be
 decoded, choose `crlf`, `lf` or `cr` explicitly.

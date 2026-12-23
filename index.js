@@ -221,7 +221,7 @@ function prepareEdit(abs, enc, input, { required, bomChoice, allowForcedRawBom =
 // Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
 // byte-fidelity check used by edit: re-encoding the untouched original text
 // must reproduce its bytes exactly, otherwise the edit could corrupt other parts.
-function encodeAndWrite(abs, enc, bomEncoding, text, originalBody) {
+function encodeAndWrite(abs, enc, bomEncoding, text, { originalBody, force }) {
     const encoded = encodeText(text, enc.label);
     if (encoded.error === "not-supported") {
         return {
@@ -265,6 +265,18 @@ function encodeAndWrite(abs, enc, bomEncoding, text, originalBody) {
                 }),
             };
         }
+    }
+    // The next read strips a matching signature even with force=true.
+    const prefix = !bomEncoding && bomInfo(encoded.bytes);
+    if (prefix && (prefix.encoding === enc.label || force !== true)) {
+        return {
+            failure: reply({
+                error: "bom-conflict", path: abs, ...encodingFields(enc), bom: prefix.encoding,
+                hint: prefix.encoding === enc.label
+                    ? "leading U+FEFF would be stripped on read; write with an explicit matching BOM to keep it as text"
+                    : "output starts with a different encoding's BOM; use force=true only for intentional raw bytes",
+            }),
+        };
     }
     const bytes = bomEncoding
         ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
@@ -451,7 +463,7 @@ export default Plugin.define({
                         } else style = currentNewlines;
                     }
                     const text = normalizeNewlineText(input.text, style);
-                    const out = encodeAndWrite(abs, enc, bomEncoding, text, null);
+                    const out = encodeAndWrite(abs, enc, bomEncoding, text, { force: input.force });
                     if (out.failure) return out.failure;
                     const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")
                         ? textNewlineStyle(text)
@@ -527,8 +539,8 @@ export default Plugin.define({
                         });
                     }
                     const out = encodeAndWrite(abs, enc, bomEncoding, replaced.text, {
-                        text: originalText,
-                        bytes: body,
+                        originalBody: { text: originalText, bytes: body },
+                        force: input.force,
                     });
                     if (out.failure) return out.failure;
                     const newlines = (enc.label === "utf-16le" || enc.label === "utf-16be")

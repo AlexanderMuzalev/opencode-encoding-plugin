@@ -132,24 +132,11 @@ if (process.platform !== "win32") {
     const privateFile = inTmp("private.txt");
     fs.writeFileSync(privateFile, "before\n");
     fs.chmodSync(privateFile, 0o600);
-    const writeFileSync = fs.writeFileSync;
-    const savedUmask = process.umask(0);
-    let writingMode;
-    try {
-        fs.writeFileSync = (file, ...args) => {
-            if (typeof file === "number") writingMode = fs.fstatSync(file).mode & 0o777;
-            return writeFileSync(file, ...args);
-        };
-        const result = await h.tools.edit.execute({
-            path: privateFile, encoding: "us-ascii", oldString: "before", newString: "after",
-        }, context);
-        ok("edit keeps private permissions during and after the write",
-            fields(result).replacements === "1" && writingMode === 0o600 &&
-            (fs.statSync(privateFile).mode & 0o777) === 0o600);
-    } finally {
-        fs.writeFileSync = writeFileSync;
-        process.umask(savedUmask);
-    }
+    const result = await h.tools.edit.execute({
+        path: privateFile, encoding: "us-ascii", oldString: "before", newString: "after",
+    }, context);
+    ok("edit preserves private permissions",
+        fields(result).replacements === "1" && (fs.statSync(privateFile).mode & 0o777) === 0o600);
 }
 
 const newFile = path.join(actualDir, "nested", "new.pas");
@@ -161,14 +148,36 @@ ok("write creates a new file under the resolved directory",
 ok("write asserts edit on the resolved new path",
     h.assertions.at(-1).action === "edit" && h.assertions.at(-1).resources[0] === newFile);
 
-// Repeated writes exercise the atomic replace; Windows can transiently EPERM.
 const stressFile = inTmp("stress.pas");
 let stressOk = true;
 for (let i = 0; i < 25; i++) {
     const r = await h.tools.write.execute({ path: stressFile, encoding: "us-ascii", text: `line ${i}\n` }, context);
     if (fields(r).error) { stressOk = false; break; }
 }
-ok("repeated atomic writes do not fail with EPERM", stressOk);
+ok("repeated writes leave the last contents", stressOk && fs.readFileSync(stressFile, "ascii") === "line 24\n");
+
+const hardLink = inTmp("linked.pas");
+fs.linkSync(stressFile, hardLink);
+const direct = { path: stressFile, encoding: "us-ascii" };
+const written = await h.tools.write.execute({ ...direct, text: "old\n", newline: "crlf" }, context);
+ok("write updates hard links and truncates old content",
+    fields(written).roundtrip === "ok" && fs.readFileSync(hardLink, "ascii") === "old\r\n");
+const edited = await h.tools.edit.execute({ ...direct, oldString: "old", newString: "new" }, context);
+ok("edit updates hard links",
+    fields(edited).replacements === "1" && fs.readFileSync(hardLink, "ascii") === "new\r\n");
+const normalized = await h.tools.fix_newlines.execute({ path: stressFile, to: "lf" }, context);
+ok("fix_newlines updates hard links",
+    fields(normalized).changed === "yes" && fs.readFileSync(hardLink, "ascii") === "new\n");
+
+const failedWrite = mock.method(fs, "writeFileSync", () => {
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+});
+try {
+    const result = await h.tools.write.execute({ ...direct, text: "replacement" }, context);
+    ok("write reports the original I/O error", fields(result).error === "io-error" && fields(result).code === "ENOSPC");
+} finally {
+    failedWrite.mock.restore();
+}
 
 const fx = await h.tools.fix_newlines.execute({ path: target, to: "lf" }, context);
 ok("fix_newlines asserts edit", h.assertions.some((a) => a.action === "edit" && a.resources[0] === target));
@@ -277,13 +286,12 @@ ok("write keeps the BE BOM", fields(wrBe).bom === "utf-16be" && fs.readFileSync(
 const wrLe = await h.tools.write.execute({ path: beFile, encoding: "utf-16le", text: "Hi", bom: "keep" }, context);
 ok("BOM mismatch on write -> bom-conflict", fields(wrLe).error === "bom-conflict", JSON.stringify(fields(wrLe)));
 
-// 9. round-trip abort, atomic write, mixed newlines, line windows
+// 9. round-trip abort, mixed newlines, line windows
 const mismatchPath = inTmp("mismatch.pas");
 const mismatch = await h.tools.write.execute({ path: mismatchPath, encoding: "utf-8", text: "\ud800" }, context);
 ok("round-trip mismatch is an error", fields(mismatch).error === "roundtrip-mismatch", JSON.stringify(fields(mismatch)));
 ok("round-trip mismatch wrote nothing", !fs.existsSync(mismatchPath));
 
-ok("atomic write leaves no temp files", fs.readdirSync(tmp).filter((n) => n.endsWith(".tmp")).length === 0);
 
 const mixedFile = inTmp("mixed.pas");
 fs.writeFileSync(mixedFile, Buffer.from("a\r\nb\nc\r\n", "ascii"));

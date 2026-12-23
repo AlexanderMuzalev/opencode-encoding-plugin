@@ -6,8 +6,7 @@ KOI8-R, Windows-1252, ISO-8859-*, UTF-16LE/BE, etc.).
 
 OpenCode's built-in `read`/`write`/`edit` tools assume UTF-8 and can corrupt
 legacy files or strip BOMs. These tools keep the file's bytes in the declared
-encoding, never guess encodings, and verify round-trip fidelity before writing
-atomically.
+encoding, never guess encodings, and verify round-trip fidelity before writing.
 
 ## Why this plugin?
 
@@ -17,9 +16,8 @@ atomically.
 - **Byte-faithful edits** — `encoding_edit` verifies both encode/decode
   round-trip and original-byte fidelity before touching disk, preserving BOMs,
   CRLF, and even mixed newlines outside the replaced region.
-- **Hardened atomic writes** — writes via temp file + rename (with Windows
-  `EPERM`/`EACCES` retry), preserves POSIX file permissions without widening
-  during write, and prevents concurrent lost updates.
+- **Direct writes** — update existing files in place, preserving file identity
+  and hard links without creating temporary files.
 - **Native OpenCode permissions** — resolves symlinks first and enforces
   OpenCode's built-in `read`, `edit`, and `external_directory` permission
   checks on the canonical path.
@@ -35,7 +33,7 @@ All tools live in the `encoding` Code Mode namespace.
 | `encoding_detect` | Report byte class, BOM, newline style, and size. Never guesses the encoding. |
 | `encoding_read` | Decode a file with the explicitly named encoding; returns LF-normalized text with a line window. |
 | `encoding_edit` | Replace one exact string while preserving every other byte (BOM, CRLF, mixed newlines). |
-| `encoding_write` | Encode text with the explicitly named encoding and overwrite the file atomically. |
+| `encoding_write` | Encode text with the explicitly named encoding and write directly to the file. |
 | `encoding_fix_newlines` | Convert line endings at byte level, leaving encoding bytes untouched. |
 
 `encoding` is the name the user stated (or a project declaration), never a guess.
@@ -43,6 +41,20 @@ All tools live in the `encoding` Code Mode namespace.
 `detect` assert `read`. Permission checks use the resolved file path after
 following symbolic links. If that path is outside the active Location,
 the tool also asserts `external_directory`.
+
+### How writes work
+
+The plugin follows the same local write strategy as OpenCode's built-in
+`write` and `edit` tools. It writes validated bytes directly to the
+authorized path.
+An existing file must be writable. Every hard link to it sees the change,
+including links outside the project. An interruption or I/O error during
+a write can leave the file empty or partially written.
+
+After authorization, the plugin reads, modifies and writes synchronously.
+Overlapping plugin edits on the same event loop run in sequence. The plugin
+doesn't share OpenCode's internal path locks. Built-in tools, editors and
+other processes can still overwrite changes.
 
 For a focused change, prefer `encoding_edit` over `read` -> `write`: it replaces
 one exact string on the **raw decoded text** with no LF normalization, so the

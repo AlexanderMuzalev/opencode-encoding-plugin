@@ -117,39 +117,9 @@ function readBytes(abs, required) {
     }
 }
 
-function atomicWrite(target, bytes) {
-    // Swap a temp file into the authorized path so a failed write never
-    // truncates the original. Callers wrap this in their own error handling.
-    const existing = fs.statSync(target, { throwIfNoEntry: false });
-    const dir = path.dirname(target);
-    fs.mkdirSync(dir, { recursive: true });
-    const nonce = Math.random().toString(36).slice(2);
-    const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.${nonce}.tmp`);
-    // A missing target uses Node's default mode for new files (0666 before umask).
-    // On POSIX, replacements start without group or other access.
-    const fd = fs.openSync(tmp, "wx", existing ? existing.mode & 0o600 : 0o666);
-    try {
-        try {
-            fs.writeFileSync(fd, bytes);
-            if (existing) fs.fchmodSync(fd, existing.mode & 0o777);
-        } finally {
-            fs.closeSync(fd);
-        }
-        // Windows can briefly hold a freshly written file (indexer / antivirus),
-        // making the replace fail with EPERM. Retry a few times before giving up.
-        for (let attempt = 0; ; attempt++) {
-            try {
-                fs.renameSync(tmp, target);
-                break;
-            } catch (e) {
-                if (attempt >= 4 || (e.code !== "EPERM" && e.code !== "EACCES")) throw e;
-                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
-            }
-        }
-    } catch (e) {
-        try { fs.unlinkSync(tmp); } catch { /* already removed */ }
-        throw e;
-    }
+function writeBytes(target, bytes) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, bytes);
 }
 
 function encodingFields(enc) {
@@ -277,7 +247,7 @@ function encodeAndWrite(abs, enc, bomEncoding, text, originalBody) {
         ? Buffer.concat([bomBytes(bomEncoding), encoded.bytes])
         : encoded.bytes;
     try {
-        atomicWrite(abs, bytes);
+        writeBytes(abs, bytes);
     } catch (e) {
         return { failure: reply({ error: "io-error", path: abs, code: e.code ?? "unknown" }) };
     }
@@ -415,7 +385,7 @@ export default Plugin.define({
             editor.add({
                 name: "write",
                 description:
-                    "Encode text with the explicitly named encoding and atomically overwrite the file. " +
+                    "Encode text with the explicitly named encoding and write directly to the file. " +
                     "newline: keep (current style, LF for new files), crlf, lf or cr; mixed styles must be " +
                     "resolved explicitly. bom: keep (default, preserves the existing BOM), none, utf-8, " +
                     "utf-16le or utf-16be; a BOM must match the named encoding. Refuses UTF-8/UTF-16-stored " +
@@ -592,7 +562,7 @@ export default Plugin.define({
                         });
                     }
                     try {
-                        atomicWrite(abs, fixed);
+                        writeBytes(abs, fixed);
                     } catch (e) {
                         return reply({ error: "io-error", path: abs, code: e.code ?? "unknown" });
                     }

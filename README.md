@@ -108,6 +108,10 @@ BOMs are reported by `detect`/`read` and preserved by `write` (`bom: "keep"`,
 the default). `write` refuses to silently collapse mixed newline styles and
 aborts without writing if the encode/decode round-trip does not match.
 
+When converting encodings, `newline: "keep"` uses the source file's line
+endings. If the source looks like UTF-16 but lacks a BOM or cannot be
+decoded, choose `crlf`, `lf` or `cr` explicitly.
+
 ### Converting line endings
 
 When the user or project specifies UTF-8 or a supported single-byte encoding,

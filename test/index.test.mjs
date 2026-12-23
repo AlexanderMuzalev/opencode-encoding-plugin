@@ -433,6 +433,21 @@ ok("offset past end reports truncation", fields(past).truncated === "yes", JSON.
 const capped = await h.tools.read.execute({ path: linesFile, encoding: "us-ascii", limit: 999999 }, context);
 ok("limit is capped", fields(capped).truncated === "no");
 
+const conversionFile = inTmp("convert.txt");
+const conversion = { path: conversionFile, encoding: "utf-16le", bom: "utf-16le", text: "A\nB\n" };
+const sourceCRLF = "A\r\nB\r\n";
+for (const source of [Buffer.from(sourceCRLF), Buffer.from("\ufeff" + sourceCRLF, "utf16le").swap16()]) {
+    fs.writeFileSync(conversionFile, source);
+    const result = await h.tools.write.execute(conversion, context);
+    assert.equal(fields(result).newlines, "crlf");
+    assert.deepEqual(fs.readFileSync(conversionFile), Buffer.from("\ufeff" + sourceCRLF, "utf16le"));
+}
+const bareUTF16 = Buffer.from(sourceCRLF, "utf16le");
+fs.writeFileSync(conversionFile, bareUTF16);
+assert.equal(fields(await h.tools.write.execute(conversion, context)).error, "unknown-newlines");
+assert.deepEqual(fs.readFileSync(conversionFile), bareUTF16);
+assert.equal(fields(await h.tools.write.execute({ ...conversion, newline: "crlf" }, context)).newlines, "crlf");
+
 const u16File = inTmp("u16.pas");
 fs.writeFileSync(u16File, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Hi\r\nThere\r\n", "utf16le")]));
 const u16Wr = await h.tools.write.execute({ path: u16File, encoding: "utf-16le", text: "Hi\nThere\n", newline: "keep" }, context);

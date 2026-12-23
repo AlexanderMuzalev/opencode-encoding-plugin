@@ -160,6 +160,15 @@ async function authorizeEdit(ctx, context, input) {
     return { abs, enc };
 }
 
+// A destination encoding cannot tell us the byte order of the existing file.
+function sourceNewlines(data, kind) {
+    if (kind !== "utf-16") return newlineStyle(data);
+    const { encoding, body } = splitBOM(data);
+    if (!encoding) return "unknown";
+    const decoded = decodeStrict(body, encoding);
+    return decoded.error ? "unknown" : textNewlineStyle(decoded.text);
+}
+
 // Keep preparation and writing synchronous after authorization so overlapping
 // edits in this process cannot read the same file version before either writes.
 function prepareEdit(abs, enc, input, { required, bomChoice, allowForcedRawBom = false }) {
@@ -198,13 +207,7 @@ function prepareEdit(abs, enc, input, { required, bomChoice, allowForcedRawBom =
             }),
         };
     }
-    const body = exists ? (bomEncoding ? splitBOM(data).body : data) : null;
-    let currentNewlines = exists ? newlineStyle(data) : "none";
-    if (exists && (enc.label === "utf-16le" || enc.label === "utf-16be")) {
-        const dec = decodeStrict(body, enc.label);
-        if (!dec.error) currentNewlines = textNewlineStyle(dec.text);
-    }
-    return { data, body, currentNewlines, bomEncoding };
+    return { data, kind, bomEncoding };
 }
 
 // Shared encode/verify/write path. `originalBody` ({ text, bytes }) enables the
@@ -424,9 +427,16 @@ export default Plugin.define({
                         bomChoice: input.bom ?? "keep",
                     });
                     if (prep.failure) return prep.failure;
-                    const { currentNewlines, bomEncoding } = prep;
+                    const { data, kind, bomEncoding } = prep;
                     let style = input.newline ?? "keep";
                     if (style === "keep") {
+                        const currentNewlines = data ? sourceNewlines(data, kind) : "none";
+                        if (currentNewlines === "unknown") {
+                            return reply({
+                                error: "unknown-newlines", path: abs,
+                                hint: "cannot determine existing UTF-16 line endings; pass newline=crlf|lf|cr explicitly",
+                            });
+                        }
                         if (currentNewlines === "none") style = "lf";
                         else if (currentNewlines === "mixed") {
                             return reply({
@@ -487,12 +497,14 @@ export default Plugin.define({
                         allowForcedRawBom: true,
                     });
                     if (prep.failure) return prep.failure;
-                    const { body, currentNewlines, bomEncoding } = prep;
+                    const { data, bomEncoding } = prep;
+                    const body = bomEncoding ? splitBOM(data).body : data;
                     const decoded = decodeStrict(body, enc.label);
                     if (decoded.error) {
                         return reply({ error: decoded.error, ...encodingFields(enc), path: abs });
                     }
                     const originalText = decoded.text;
+                    const currentNewlines = textNewlineStyle(originalText);
                     let oldString = input.oldString;
                     let newString = input.newString;
                     if ((input.newline ?? "auto") === "auto" && ["crlf", "lf", "cr"].includes(currentNewlines)) {

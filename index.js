@@ -303,7 +303,8 @@ export default Plugin.define({
                 name: "detect",
                 description:
                     "Report a file's byte class (utf-8, utf-8-bom, utf-16, ascii, non-utf8), BOM " +
-                    "(none, utf-8, utf-16le, utf-16be), newline style (crlf, lf, cr, mixed, none) and size. " +
+                    "(none, utf-8, utf-16le, utf-16be), newline style (crlf, lf, cr, mixed, none, " +
+                    "or unknown for UTF-16 without a reliable decode) and size. " +
                     "Never guesses the encoding.",
                 input: pathSchema,
                 options: { namespace: "encoding", codemode: true, permission: "read" },
@@ -315,17 +316,12 @@ export default Plugin.define({
                     const file = readBytes(abs, true);
                     if (file.failure) return file.failure;
                     const data = file.data;
-                    const bom = bomInfo(data);
-                    let newlines = newlineStyle(data);
-                    if (bom && bom.encoding.startsWith("utf-16")) {
-                        const dec = decodeStrict(splitBOM(data).body, bom.encoding);
-                        if (!dec.error) newlines = textNewlineStyle(dec.text);
-                    }
+                    const kind = classifyBytes(data);
                     return reply({
                         path: abs,
-                        encoding: classifyBytes(data),
-                        bom: bom?.encoding ?? "none",
-                        newlines,
+                        encoding: kind,
+                        bom: bomInfo(data)?.encoding ?? "none",
+                        newlines: sourceNewlines(data, kind),
                         bytes: data.length,
                     });
                 },

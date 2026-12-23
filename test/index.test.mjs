@@ -502,6 +502,13 @@ ok("utf-16 write produced CRLF code units", fs.readFileSync(u16File).includes(Bu
 const detU16 = await h.tools.detect.execute({ path: u16File }, context);
 ok("detect reports crlf for utf-16", fields(detU16).newlines === "crlf", JSON.stringify(fields(detU16)));
 
+for (const bytes of [bareUTF16, Buffer.from(bareUTF16).swap16(), Buffer.from([0xff, 0xfe, 10])]) {
+    fs.writeFileSync(conversionFile, bytes);
+    const detected = fields(await h.tools.detect.execute({ path: conversionFile }, context));
+    assert.equal(detected.encoding, "utf-16");
+    assert.equal(detected.newlines, "unknown");
+}
+
 // 10. fix_newlines refuses UTF-16 and binary data, keeps BOMs and text
 const u16NoBom = inTmp("u16-nobom.bin");
 const u16Raw = Buffer.from("\u010a\u010a", "utf16le"); // 0A 01 0A 01, no NUL byte

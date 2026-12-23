@@ -121,7 +121,8 @@ to treat the prefix as part of the supplied text.
 
 When converting encodings, `newline: "keep"` uses the source file's line
 endings. If the source looks like UTF-16 but lacks a BOM or cannot be
-decoded, choose `crlf`, `lf` or `cr` explicitly.
+decoded, `detect` reports `newlines=unknown`. Choose `crlf`, `lf` or `cr`
+explicitly when writing.
 
 ### Converting line endings
 

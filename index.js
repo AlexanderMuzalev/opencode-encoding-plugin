@@ -292,7 +292,7 @@ export default Plugin.define({
                     "(none, utf-8, utf-16le, utf-16be), newline style (crlf, lf, cr, mixed, none) and size. " +
                     "Never guesses the encoding.",
                 input: pathSchema,
-                options: { namespace: "encoding", codemode: true },
+                options: { namespace: "encoding", codemode: true, permission: "read" },
                 execute: async (input, context) => {
                     const target = resolveTarget(ctx, input.path);
                     if (target.failure) return target.failure;
@@ -336,7 +336,7 @@ export default Plugin.define({
                     required: ["path", "encoding"],
                     additionalProperties: false,
                 },
-                options: { namespace: "encoding", codemode: true },
+                options: { namespace: "encoding", codemode: true, permission: "read" },
                 execute: async (input, context) => {
                     const target = resolveTarget(ctx, input.path);
                     if (target.failure) return target.failure;
@@ -419,7 +419,7 @@ export default Plugin.define({
                     required: ["path", "encoding", "text"],
                     additionalProperties: false,
                 },
-                options: { namespace: "encoding", codemode: true },
+                options: { namespace: "encoding", codemode: true, permission: "edit" },
                 execute: async (input, context) => {
                     const { abs, enc, failure } = await authorizeEdit(ctx, context, input);
                     if (failure) return failure;
@@ -481,7 +481,7 @@ export default Plugin.define({
                     required: ["path", "encoding", "oldString", "newString"],
                     additionalProperties: false,
                 },
-                options: { namespace: "encoding", codemode: true },
+                options: { namespace: "encoding", codemode: true, permission: "edit" },
                 execute: async (input, context) => {
                     const { abs, enc, failure } = await authorizeEdit(ctx, context, input);
                     if (failure) return failure;
@@ -552,7 +552,7 @@ export default Plugin.define({
                     required: ["path", "to"],
                     additionalProperties: false,
                 },
-                options: { namespace: "encoding", codemode: true },
+                options: { namespace: "encoding", codemode: true, permission: "edit" },
                 execute: async (input, context) => {
                     const target = resolveTarget(ctx, input.path);
                     if (target.failure) return target.failure;

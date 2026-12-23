@@ -78,7 +78,15 @@ const inTmp = (name) => path.join(tmp, name);
 
 // 1. registration
 const h = await setup(tmp);
-ok("all five tools registered", ["detect", "read", "write", "edit", "fix_newlines"].every((n) => h.tools[n]));
+for (const [name, permission] of Object.entries({
+    detect: "read",
+    read: "read",
+    write: "edit",
+    edit: "edit",
+    fix_newlines: "edit",
+})) {
+    assert.equal(h.tools[name].options.permission, permission, `${name} must declare ${permission} permission`);
+}
 
 // 2. Permission resources are relative, while reported paths remain absolute.
 const target = inTmp("plain.pas");
